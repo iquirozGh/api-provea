@@ -136,3 +136,26 @@ vecinos 8030/8031 · **api 8040/8041**.
   POST `CViewCarta.cgi` `opc=112` → `actEcos`, `representantes`, `socios`, `timbrajes`; listas
   vacías = fila con `codigoError "1"`. Solo el RUT de login. Otras opciones del JS de Mi SII
   (`client001.cgi` OPT=N, `CViewCarta.cgi` opc=19/20/21/31…) quedan por explorar.
+
+## Mi SII: secciones exploradas (2026-11-02, sin construir aún)
+
+POST a `misiir.sii.cl/cgi_misii/CViewCarta.cgi` (form) — JSON:
+- `opc=118` cumplimiento: `estado` ("Cumple sus obligaciones tributarias") + `atributos[]`
+  {atrCodigo, cumple SI/NO, titulo, descripcion} (atrasos IVA/Renta, denuncias, docs por justificar).
+- `opc=28` observaciones/alertas vigentes (codigo 97 = no posee).
+- `opc=115&VIEW=1` trámites (RIAC): `vigentes`/`noVigentes[]` {triacFolio, tiposTramite, estadoTramite,
+  triacFechaCreacion, comentario}.
+- `opc=117&VIEW=1&page=N&size=M` eventos: historial de accesos (AUT_LOGIN, fechaHora, ipOrigen).
+- `year=&opc=20&VIEW=1` direcciones eliminadas; `year=&opc=21&VIEW=1` actividades terminadas
+  (`listHistoricoGiros`, con fechaTermino); `year=&opc=31&VIEW=1` sociedades donde participa.
+- `year=&opc=19&VIEW=1` representantes autorizados (otro concepto que los legales).
+- `opc=29` reportes de renta por año (solo links); `opc=119` carpetas tributarias generadas;
+  `opc=34&VIEW=1` propiedades (API bbrr, vacío en Ricopán); `opc=27` elegir actividad principal (no leer).
+POST a `client001.cgi` — HTML:
+- `OPT=10&FORM=29&VIEW=2&PERIODO=AAAA` lista F29 del año (periodo, folio, fecha presentación, estado):
+  un año en 1 llamada. `OPT=11&FORM=50…` F50 igual.
+- `OPT=8&VIEW=1` situación tributaria (tabla fecha/situación/descripción/acción sugerida).
+- `OPT=9&VIEW=1` bienes raíces (rol, comuna, cuotas contribuciones); `OPT=17` características.
+- NO sirven: `OPT=13&FORM=22…` (F22: "no se encontraron" incluso con F22 presentado) y
+  `OPT=18` (DJ: error -4). F22 habría que buscarlo en otra app del SII.
+- GET a `client001.cgi?opc=N` devuelve un PDF de error: siempre POST.
