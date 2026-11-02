@@ -111,4 +111,5 @@ vecinos 8030/8031 · **api 8040/8041**.
   tabla HTML iso-8859-1, filas de 12 celdas (Ver, N°, Estado VIG/…, Fecha, RUT/nombre emisor,
   fecha emisión, RUT/nombre "Receptor" = prestador, bruto, retenido, pagado); "Página X de Y"
   (desde 1). **No recibe RUT**: entrega las del RUT de login (encabezado "RUT: …"); otro RUT
-  → 403. zeus corta conexiones a ratos → 3 intentos.
+  → 403. zeus corta ~1 de cada 5 conexiones (medido desde el VPS) → 4 intentos;
+  sin los parámetros del informe responde 500 (la sonda del vigía los lleva).

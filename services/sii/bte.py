@@ -9,7 +9,7 @@ inició sesión, y lo muestra en el encabezado ("RUT: 18459041-7").
 
 Rarezas del SII observadas:
 - Sin sesión no redirige: responde 200 con "Usted no se encuentra autenticado".
-- zeus.sii.cl corta conexiones de vez en cuando (TLS o desconexión) → reintentos.
+- zeus.sii.cl corta conexiones seguido (~1 de cada 5 desde el VPS) → reintentos.
 """
 import html as html_lib
 import re
@@ -21,7 +21,7 @@ from services.sii.honorarios import HEADERS_HTML, MAX_PAGINAS, _entero, _fecha_i
 from services.sii.sesion import ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion
 
 URL = "https://zeus.sii.cl/cvc_cgi/bte/bte_indiv_cons2"
-INTENTOS = 3
+INTENTOS = 4          # desde el VPS zeus corta ~1 de cada 5 conexiones
 PAUSA_REINTENTO = 1.5
 SIN_SESION = "no se encuentra autenticado"
 

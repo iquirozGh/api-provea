@@ -10,6 +10,7 @@ Avisa al fallar y al recuperarse; mientras dure una falla, repite cada REPETIR_H
 """
 import re
 import sqlite3
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -32,8 +33,11 @@ SONDAS_LOGIN = {  # páginas de loa: sin sesión redirigen a /AUT2000/; si no ex
     "bhe_recibidas": ("Informe BHE recibidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBheRec.cgi"),
 }
 # zeus no redirige sin sesión: responde 200 con este aviso (señal de que la página sigue ahí).
-SONDA_BTE = ("bte_terceros", "Informe BTE de terceros", "https://zeus.sii.cl/cvc_cgi/bte/bte_indiv_cons2",
-             "no se encuentra autenticado")
+# Sin los parámetros del informe responde 500; y corta ~1 de cada 5 conexiones → reintentos.
+SONDA_BTE = ("bte_terceros", "Informe BTE de terceros",
+             "https://zeus.sii.cl/cvc_cgi/bte/bte_indiv_cons2?DIA=1&MESM=01&ANOM=2026&TIPO=mensual"
+             "&AUTEN=RUTCLAVE&CNTR=1&PAGINA=1", "no se encuentra autenticado")
+INTENTOS_ZEUS = 3
 
 
 def _chequeo(id_: str, nombre: str, ok: bool, detalle: str) -> dict:
@@ -77,10 +81,14 @@ def sondas_sii(transport: httpx.BaseTransport | None = None) -> list[dict]:
 
         id_, nombre, url, aviso = SONDA_BTE
         try:
-            try:
-                r = c.get(url)
-            except httpx.HTTPError:          # zeus corta conexiones a ratos: un segundo intento
-                r = c.get(url)
+            for intento in range(INTENTOS_ZEUS):
+                try:
+                    r = c.get(url)
+                    break
+                except httpx.HTTPError:
+                    if intento == INTENTOS_ZEUS - 1:
+                        raise
+                    time.sleep(1)
             r.encoding = "iso-8859-1"
             ok = r.status_code == 200 and aviso in r.text
             salida.append(_chequeo(id_, nombre, ok, "responde" if ok else

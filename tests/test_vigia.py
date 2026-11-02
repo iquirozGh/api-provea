@@ -67,10 +67,11 @@ def test_detecta_api_caida_y_pagina_movida():
     assert est["login_formulario"] == "ok"
 
 
-def test_sonda_bte_tolera_un_corte_de_zeus():
-    est = _estado(vigia.sondas_sii(sii_sondas(zeus_cortes=1)))
-    assert est["bte_terceros"] == "ok"
+def test_sonda_bte_tolera_cortes_de_zeus(monkeypatch):
+    monkeypatch.setattr(vigia.time, "sleep", lambda s: None)
     est = _estado(vigia.sondas_sii(sii_sondas(zeus_cortes=2)))
+    assert est["bte_terceros"] == "ok"
+    est = _estado(vigia.sondas_sii(sii_sondas(zeus_cortes=3)))
     assert est["bte_terceros"] == "falla"
 
 

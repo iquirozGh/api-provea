@@ -373,14 +373,14 @@ def test_bte_solo_rut_de_login(cliente, token, sii):
 def test_bte_reintenta_cortes_de_zeus(cliente, token, sii, monkeypatch):
     from services.sii import bte
     monkeypatch.setattr(bte, "PAUSA_REINTENTO", 0)
-    sii(bte=[(89, "VIG")], zeus_cortes=2)
+    sii(bte=[(89, "VIG")], zeus_cortes=3)
     assert _pedir_bte(cliente, token).status_code == 200
 
 
 def test_bte_zeus_caido(cliente, token, sii, monkeypatch):
     from services.sii import bte
     monkeypatch.setattr(bte, "PAUSA_REINTENTO", 0)
-    sii(zeus_cortes=3)
+    sii(zeus_cortes=4)
     r = _pedir_bte(cliente, token)
     assert r.status_code == 502 and r.json()["error"] == "sii_no_disponible"
 
