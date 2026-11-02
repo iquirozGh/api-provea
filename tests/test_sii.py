@@ -14,9 +14,12 @@ CLAVE = "clave-secreta-de-prueba"
 class SIIFalso:
     """Imita las respuestas del SII. `clave_ok` decide si el login entrega sesión."""
 
-    def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False):
-        self.clave_ok, self.cod_rcv, self.falla_red = clave_ok, cod_rcv, falla_red
+    def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False, f29="vigente", n_bhe=3):
+        self.clave_ok, self.cod_rcv, self.falla_red, self.f29 = clave_ok, cod_rcv, falla_red, f29
+        self.n_bhe = n_bhe
+        self.pedidos_bhe = []
         self.pedidos_rcv = []
+        self.pedidos_f29 = []
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.falla_red:
@@ -41,7 +44,51 @@ class SIIFalso:
             return httpx.Response(200, json={"respEstado": {"codRespuesta": self.cod_rcv,
                                                             "msgeRespuesta": "msg"},
                                              "data": datos})
+        if req.url.path.endswith("getDeclaracionConEstados"):
+            self.pedidos_f29.append(json.loads(req.content))
+            if self.f29 == "no_autorizado":       # forma real observada en el SII
+                return httpx.Response(200, json={"data": None, "metaData": {"errors": [
+                    {"id": "0", "descripcion": "Ocurrio un error de negocio. Consulta RUT[1] no esta autorizado"}]}})
+            decl = []
+            if self.f29 in ("vigente", "rectificada"):
+                decl.append({"estadoDeclaracionId": 1, "monto": 111499.0, "folio": 9352741616,
+                             "estado": "Vigente", "declFechaCreacion": "12/10/2026 10:50:36",
+                             "enNegocio": True, "codigo": 886840117, "tingcodingreso": 41})
+            if self.f29 == "rectificada":          # la original, posterior en la lista
+                decl.append({"estadoDeclaracionId": 2, "monto": 90000.0, "folio": 9352000001,
+                             "estado": "Rectificada", "declFechaCreacion": "20/10/2026 09:00:00"})
+            return httpx.Response(200, json={"data": decl, "metaData": {"errors": None}})
+        if "TMBCOC_InformeMensualBhe" in req.url.path:
+            self.pedidos_bhe.append(dict(req.url.params))
+            return httpx.Response(200, content=self._informe_bhe(req).encode("iso-8859-1"))
         return httpx.Response(200, text="<html>login</html>")
+
+    def _informe_bhe(self, req: httpx.Request) -> str:
+        """Imita el HTML del informe mensual: 100 boletas por página, folios correlativos."""
+        rut = req.url.params["rut_arrastre"]
+        if rut != "16458204":                       # forma real: sin encabezado + código I082
+            return "<html>No ha sido posible completar su solicitud. código : I082</html>"
+        rec = req.url.path.endswith("Rec.cgi")
+        pagina = int(req.url.params["pagina_solicitada"])
+        desde = pagina * 100 + 1
+        hasta = min(self.n_bhe, desde + 99)
+        lineas = [f"xml_values['rut_arrastre'] = \"{rut}\";",
+                  f"xml_values['cant_boletas'] = \"{self.n_bhe}\";"]
+        for i, folio in enumerate(range(desde, hasta + 1), start=1):
+            c = {"nroboleta": folio, "fecha_boleta": "23/09/2026", "totalhonorarios": "100.000",
+                 "honorariosliquidos": "84.750", "estado": "N", "fechaanulacion": "",
+                 "es_soc_profesional": "N"}
+            if rec:
+                c.update(rutemisor="11111111", dvemisor="1", nombre_emisor="Ñuñoa Asesorías",
+                         retencion_receptor="15.250")
+            else:
+                c.update(rutreceptor="22222222", dvreceptor="2", nombrereceptor="Cliente",
+                         retencion_emisor="15.250", retencion_receptor="")
+            if folio == 2:                          # anulada con estado 'S' (trampa real del SII)
+                c.update(estado="S", fechaanulacion="07/10/2026")
+            for k, val in c.items():
+                lineas.append(f"arr_informe_mensual['{k}_{i}'] = formatMiles(\"{val}\");")
+        return "<html><script>" + "\n".join(lineas) + "</script></html>"
 
 
 @pytest.fixture
@@ -150,3 +197,91 @@ def test_clave_no_queda_en_la_bd(cliente, token, sii):
     finally:
         con.close()
     assert filas and CLAVE not in repr(filas)
+
+
+# ── F29 estado ───────────────────────────────────────────────────────
+def _pedir_f29(cliente, token, **extra):
+    cuerpo = {"rut_login": "16.458.204-3", "clave": CLAVE, "periodo": "202609", **extra}
+    return cliente.post("/v1/sii/f29/estado", json=cuerpo,
+                        headers={"Authorization": f"Bearer {token}"})
+
+
+def test_f29_vigente(cliente, token, sii):
+    falso = sii()
+    js = _pedir_f29(cliente, token).json()
+    assert js["declarado"] is True
+    v = js["vigente"]
+    assert v["folio"] == 9352741616 and v["monto"] == 111499 and v["estado"] == "Vigente"
+    assert v["fecha"] == "2026-10-12T10:50:36"
+    assert falso.pedidos_f29[0]["data"]["mes"] == 9 and falso.pedidos_f29[0]["data"]["anno"] == 2026
+
+
+def test_f29_sin_declarar(cliente, token, sii):
+    sii(f29="vacio")
+    js = _pedir_f29(cliente, token).json()
+    assert js == {"rut": "16458204-3", "periodo": "202609", "declarado": False,
+                  "vigente": None, "historial": []}
+
+
+def test_f29_vigente_manda_sobre_la_mas_reciente(cliente, token, sii):
+    sii(f29="rectificada")
+    js = _pedir_f29(cliente, token).json()
+    assert len(js["historial"]) == 2 and js["vigente"]["estado"] == "Vigente"
+
+
+def test_f29_no_autorizado(cliente, token, sii):
+    sii(f29="no_autorizado")
+    r = _pedir_f29(cliente, token, rut="15792098")
+    assert r.status_code == 403 and r.json()["error"] == "sii_sin_autorizacion"
+
+
+# ── Honorarios ───────────────────────────────────────────────────────
+def _pedir_bhe(cliente, token, tipo, **extra):
+    cuerpo = {"rut_login": "16.458.204-3", "clave": CLAVE, "periodo": "202609", **extra}
+    return cliente.post(f"/v1/sii/honorarios/{tipo}", json=cuerpo,
+                        headers={"Authorization": f"Bearer {token}"})
+
+
+def test_bhe_emitidas(cliente, token, sii):
+    falso = sii()
+    js = _pedir_bhe(cliente, token, "emitidas").json()
+    assert len(js["boletas"]) == 3
+    b1 = js["boletas"][0]
+    assert b1["folio"] == 1 and b1["fecha"] == "2026-09-23" and b1["bruto"] == 100000
+    assert b1["retencion"] == 15250 and b1["contraparte_rut"] == "22222222-2"
+    assert falso.pedidos_bhe[0]["cbmesinformemensual"] == "09"
+
+
+def test_bhe_anulada_por_fecha_aunque_estado_s(cliente, token, sii):
+    sii()
+    js = _pedir_bhe(cliente, token, "emitidas").json()
+    b2 = js["boletas"][1]
+    assert b2["estado"] == "S" and b2["anulada"] is True and b2["fecha_anulacion"] == "2026-10-07"
+    assert js["totales"] == {"vigentes": 2, "anuladas": 1, "bruto": 200000,
+                             "retencion": 30500, "liquido": 169500}
+
+
+def test_bhe_recibidas_contraparte_es_el_emisor(cliente, token, sii):
+    sii()
+    b = _pedir_bhe(cliente, token, "recibidas").json()["boletas"][0]
+    assert b["contraparte_rut"] == "11111111-1" and b["contraparte_nombre"] == "Ñuñoa Asesorías"
+    assert b["retencion"] == 15250
+
+
+def test_bhe_pagina_de_a_100(cliente, token, sii):
+    falso = sii(n_bhe=230)
+    js = _pedir_bhe(cliente, token, "emitidas").json()
+    assert len(js["boletas"]) == 230
+    assert [p["pagina_solicitada"] for p in falso.pedidos_bhe] == ["0", "1", "2"]
+
+
+def test_bhe_sin_boletas(cliente, token, sii):
+    sii(n_bhe=0)
+    js = _pedir_bhe(cliente, token, "recibidas").json()
+    assert js["boletas"] == [] and js["totales"]["vigentes"] == 0
+
+
+def test_bhe_otro_rut_sin_permiso(cliente, token, sii):
+    sii()
+    r = _pedir_bhe(cliente, token, "emitidas", rut="15792098")
+    assert r.status_code == 403 and r.json()["error"] == "sii_sin_autorizacion"

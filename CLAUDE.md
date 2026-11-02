@@ -29,6 +29,12 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | GET | `/salud` | Estado del servicio (única ruta visible desde afuera) |
 | GET | `/v1/yo` | Quién soy según mi token |
 | POST | `/v1/sii/rcv/resumen` | RCV del período `{rut_login, clave, rut?, periodo:"AAAAMM"}` → ventas/compras: detalle tal cual el SII (+`signo`) y totales netos (NC 60/61/112 restan) |
+| POST | `/v1/sii/f29/estado` | F29 del período → `declarado`, `vigente` (Vigente manda; si no, la más reciente) e `historial` |
+| POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas |
+| POST | `/v1/sii/honorarios/recibidas` | BHE recibidas del mes (contraparte = emisor) + totales sin anuladas |
+
+Todas reciben el mismo cuerpo `{rut_login, clave, rut?, periodo}`; cada llamada hace
+su propio login y lo cierra (sin caché de sesión todavía).
 
 Errores del SII (`{"error": código, "mensaje"}`): `sii_login_rechazado` 422 ·
 `sii_sin_autorizacion` 403 · `sii_no_disponible` 502. Pedido mal formado: 422
@@ -40,7 +46,8 @@ Errores del SII (`{"error": código, "mensaje"}`): `sii_login_rechazado` 422 ·
   `security.py` (tokens), `main.py` (filtro solo-local, bitácora, `/salud`, manejo de
   errores), `routes/v1.py`, `routes/sii.py`.
 - `services/sii/` — extractores puros (reciben una sesión y devuelven un dict; no guardan
-  nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`. Las pruebas
+  nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`, `f29.py`,
+  `honorarios.py`. Las pruebas
   reemplazan `sesion.TRANSPORTE` por un SII simulado: nunca se llama al SII real en tests.
 - `migrations/` — SQL numerado, se aplica en cada deploy.
 - `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
@@ -72,3 +79,12 @@ vecinos 8030/8031 · **api 8040/8041**.
 - Funciona desde la IP del VPS (sin bloqueo de datacenter).
 - RCV `getResumen`: `conversationId` = CSESSIONID; exige encabezados de Chrome.
   Código 99 "Autenticado no esta autorizado…" = el RUT consultado no corresponde.
+- F29 estado (`getDeclaracionConEstados`): `mes`/`anno` numéricos. Sin declaración =
+  `data: []`. Sin permiso = `data: null` + `metaData.errors[].descripcion` con
+  "no esta autorizado". (La propuesta F29, otra API, exige mes/año como string "09".)
+- Honorarios (loa.sii.cl `TMBCOC_InformeMensualBhe[Rec].cgi`): la sesión HTTP sirve.
+  HTML iso-8859-1 con `arr_informe_mensual['campo_N']` y encabezado `xml_values[...]`;
+  100 por página (`pagina_solicitada` desde 0). Sin permiso = página sin encabezado con
+  "No ha sido posible completar su solicitud… I082". **Anulada** = estado 'A' **o**
+  `fechaanulacion` con valor (el SII deja estado 'S').
+- Pendiente: BTE de terceros (zeus.sii.cl `bte_indiv_cons2`, tabla HTML).

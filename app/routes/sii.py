@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import rcv
+from services.sii import f29, honorarios, rcv
 from services.sii.rut import separar_rut
 from services.sii.sesion import SesionSII
 
@@ -38,3 +38,27 @@ def rcv_resumen(p: PedidoPeriodo):
     rut, dv = separar_rut(p.rut or p.rut_login)
     with SesionSII.iniciar(p.rut_login, p.clave.get_secret_value()) as s:
         return rcv.resumen(s, rut, dv, p.periodo)
+
+
+@router.post("/f29/estado")
+def f29_estado(p: PedidoPeriodo):
+    """Estado del F29 del período: si se declaró, la declaración vigente y el historial."""
+    rut, dv = separar_rut(p.rut or p.rut_login)
+    with SesionSII.iniciar(p.rut_login, p.clave.get_secret_value()) as s:
+        return f29.estado(s, rut, dv, p.periodo)
+
+
+@router.post("/honorarios/emitidas")
+def honorarios_emitidas(p: PedidoPeriodo):
+    """Boletas de honorarios EMITIDAS en el período (ingreso del profesional)."""
+    rut, dv = separar_rut(p.rut or p.rut_login)
+    with SesionSII.iniciar(p.rut_login, p.clave.get_secret_value()) as s:
+        return honorarios.informe(s, "emitidas", rut, dv, p.periodo)
+
+
+@router.post("/honorarios/recibidas")
+def honorarios_recibidas(p: PedidoPeriodo):
+    """Boletas de honorarios RECIBIDAS en el período (gasto, con retención a pagar)."""
+    rut, dv = separar_rut(p.rut or p.rut_login)
+    with SesionSII.iniciar(p.rut_login, p.clave.get_secret_value()) as s:
+        return honorarios.informe(s, "recibidas", rut, dv, p.periodo)
