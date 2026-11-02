@@ -34,7 +34,7 @@ ENTORNOS = {
 }
 
 RAIZ = Path(__file__).resolve().parent.parent
-CARPETAS_CODIGO = ["app", "migrations", "scripts", "deploy"]
+CARPETAS_CODIGO = ["app", "services", "migrations", "scripts", "deploy"]
 ARCHIVOS_RAIZ = ["requirements.txt", "CLAUDE.md"]
 _EXCLUIR = {"__pycache__", ".git", "venv", "data", "tests", "lab"}
 

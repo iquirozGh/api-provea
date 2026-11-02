@@ -2,23 +2,44 @@
 import time
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import config
 from app.database import conectar
-from app.routes import v1
+from app.routes import sii, v1
 from app.security import TokenInvalido
+from services.sii.sesion import ErrorSII, LoginRechazado, SIINoDisponible, SinAutorizacion
 
 # Swagger (/docs) queda disponible, pero fuera de dev solo se alcanza desde el VPS
 # (túnel SSH): el filtro de abajo lo esconde de internet.
 app = FastAPI(title="api.provea.cl", version=config.VERSION, redoc_url=None)
 app.include_router(v1.router)
+app.include_router(sii.router)
 
 
 @app.exception_handler(TokenInvalido)
 async def _token_invalido(_request: Request, _exc):
     return JSONResponse({"error": "token_invalido"}, status_code=401,
                         headers={"WWW-Authenticate": "Bearer"})
+
+
+@app.exception_handler(RequestValidationError)
+async def _validacion(_request: Request, exc: RequestValidationError):
+    # La respuesta por defecto de FastAPI repite lo recibido ("input"), y ahí
+    # puede venir la clave del SII: se devuelve solo qué campo falló y por qué.
+    errores = [{"campo": ".".join(str(x) for x in e.get("loc", ())[1:]), "error": e.get("msg", "")}
+               for e in exc.errors()]
+    return JSONResponse({"error": "pedido_invalido", "detalle": errores}, status_code=422)
+
+
+_HTTP_POR_ERROR_SII = {LoginRechazado: 422, SinAutorizacion: 403, SIINoDisponible: 502}
+
+
+@app.exception_handler(ErrorSII)
+async def _error_sii(_request: Request, exc: ErrorSII):
+    return JSONResponse({"error": exc.codigo, "mensaje": str(exc)},
+                        status_code=_HTTP_POR_ERROR_SII.get(type(exc), 502))
 
 
 def _ip(request: Request) -> str:

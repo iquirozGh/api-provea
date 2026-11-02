@@ -22,10 +22,26 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 5. Secretos solo en `/etc/provea/api*.env` (VPS) o `.env` (PC). Nunca en el repo.
 6. **Prod lo publica el dueño.** La IA despliega a test; a prod solo si se lo piden.
 
+## Endpoints
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/salud` | Estado del servicio (única ruta visible desde afuera) |
+| GET | `/v1/yo` | Quién soy según mi token |
+| POST | `/v1/sii/rcv/resumen` | RCV del período `{rut_login, clave, rut?, periodo:"AAAAMM"}` → ventas/compras: detalle tal cual el SII (+`signo`) y totales netos (NC 60/61/112 restan) |
+
+Errores del SII (`{"error": código, "mensaje"}`): `sii_login_rechazado` 422 ·
+`sii_sin_autorizacion` 403 · `sii_no_disponible` 502. Pedido mal formado: 422
+`pedido_invalido` (sin repetir lo recibido: ahí viene la clave).
+
 ## Estructura
 
 - `app/` — FastAPI: `config.py` (entornos), `database.py` (SQLite + migraciones),
-  `security.py` (tokens), `main.py` (filtro solo-local, bitácora, `/salud`), `routes/v1.py`.
+  `security.py` (tokens), `main.py` (filtro solo-local, bitácora, `/salud`, manejo de
+  errores), `routes/v1.py`, `routes/sii.py`.
+- `services/sii/` — extractores puros (reciben una sesión y devuelven un dict; no guardan
+  nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`. Las pruebas
+  reemplazan `sesion.TRANSPORTE` por un SII simulado: nunca se llama al SII real en tests.
 - `migrations/` — SQL numerado, se aplica en cada deploy.
 - `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
 - `deploy/` — servicios systemd e `instalar_vps.sh` (instalación inicial por entorno).
