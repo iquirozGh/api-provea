@@ -1,12 +1,14 @@
-"""F29: estado de la declaración de un período y la propuesta de códigos del SII.
+"""F29: estado de la declaración de un período, la propuesta de códigos del SII y los F29 del año.
 
 Extractor puro: recibe una sesión, devuelve un dict. No guarda nada.
 """
+import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 import httpx
 
+from services.sii import misii
 from services.sii.honorarios import _entero
 from services.sii.sesion import (ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion,
                                  sesion_rechazada)
@@ -110,4 +112,59 @@ def propuesta(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
         "hay_propuesta": bool(codigos),
         "tipo_propuesta": data.get("tipopropuesta"),
         "codigos": sorted(codigos, key=lambda c: c["codigo"]),
+    }
+
+
+# ── F29 del año (Mi SII) ─────────────────────────────────────────────
+DIA_PLAZO = 20      # declaración por internet con facturación electrónica: hasta el 20 del mes siguiente
+
+
+def _plazo(periodo: str) -> date:
+    anio, mes = int(periodo[:4]), int(periodo[4:])
+    return date(anio + mes // 12, mes % 12 + 1, DIA_PLAZO)
+
+
+def anual(s: SesionSII, rut: str, dv: str, anio: int, hoy: date | None = None) -> dict:
+    """Los F29 del año según Mi SII (folio, fecha de presentación, estado), con días de atraso
+    respecto del día 20 y los meses ya vencidos sin declaración. Solo para el RUT de login.
+
+    Faltantes: solo entre el inicio de actividades y el término de giro (si hay), y solo si
+    tiene alguna actividad de 1ª categoría (la 2ª categoría pura no está obligada al F29)."""
+    if rut != s.rut:
+        raise SinAutorizacion("Mi SII solo entrega los F29 del RUT con que se inicia sesión.")
+    hoy = hoy or date.today()
+    c = misii.portada(s).get("contribuyente") or {}
+    inicio = misii.fecha(c.get("fechaInicioActividades"))
+    termino = misii.fecha(c.get("fechaTerminoGiro"))
+    obligado = any(str(a.get("categoriaTributaria")) == "1"
+                   for a in misii.actividades(misii.carta(s, "opc=112")))
+    declaraciones = []
+    for f in misii.tabla(misii.client(s, f"OPT=10&FORM=29&VIEW=2&PERIODO={anio}")):
+        if len(f) < 5 or not re.fullmatch(r"\d{6}", f[0]):
+            continue
+        presentada = misii.fecha(f[2])
+        plazo = _plazo(f[0])
+        atraso = (date.fromisoformat(presentada) - plazo).days if presentada and presentada[:2] == "20" else 0
+        declaraciones.append({
+            "periodo": f[0],
+            "folio": int(f[1]) if f[1].isdigit() else f[1],
+            "fecha_presentacion": presentada,
+            "estado": f[4],
+            "plazo": plazo.isoformat(),
+            "dias_atraso": max(atraso, 0),
+        })
+    declarados = {d["periodo"] for d in declaraciones}
+    desde = inicio[:7].replace("-", "") if inicio else "000000"
+    hasta = termino[:7].replace("-", "") if termino else "999999"
+    faltantes = [p for p in (f"{anio}{m:02d}" for m in range(1, 13))
+                 if obligado and desde <= p <= hasta and _plazo(p) < hoy and p not in declarados]
+    return {
+        "rut": f"{rut}-{dv}",
+        "anio": anio,
+        "inicio_actividades": inicio,
+        "termino_giro": termino,
+        "obligado_f29": obligado,
+        "declaraciones": sorted(declaraciones, key=lambda d: d["periodo"]),
+        "atrasadas": sum(1 for d in declaraciones if d["dias_atraso"]),
+        "meses_sin_declaracion": faltantes,
     }

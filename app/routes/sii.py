@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bte, f29, giros, honorarios, perfil, rcv, ventas_diarias
+from services.sii import bte, f29, giros, honorarios, perfil, rcv, situacion, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -39,6 +39,15 @@ class PedidoPeriodo(Credencial):
 
 class PedidoDetalle(PedidoPeriodo):
     operacion: Literal["compras", "ventas"] = Field(description="Qué libro traer documento por documento")
+
+
+class PedidoAnio(Credencial):
+    anio: int = Field(ge=2000, le=2100, description="Año calendario, ej. 2026")
+
+
+class PedidoAccesos(Credencial):
+    pagina: int = Field(1, ge=1, description="Página, desde 1 (más recientes primero)")
+    por_pagina: int = Field(50, ge=1, le=500)
 
 
 def _extraer(request: Request, p: Credencial, fn: Callable[[SesionSII, str, str], dict]) -> dict:
@@ -107,8 +116,29 @@ def giros_multas(p: Credencial, request: Request):
     return _extraer(request, p, lambda s, rut, dv: giros.multas(s, rut, dv))
 
 
+@router.post("/f29/anual")
+def f29_anual(p: PedidoAnio, request: Request):
+    """Los F29 del año (folio, fecha de presentación, estado) con días de atraso respecto del
+    día 20 y meses vencidos sin declaración. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: f29.anual(s, rut, dv, p.anio))
+
+
+@router.post("/contribuyente/situacion")
+def contribuyente_situacion(p: Credencial, request: Request):
+    """Semáforo tributario: cumplimiento, anotaciones vigentes, situaciones registradas y
+    contribuciones de bienes raíces. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: situacion.situacion(s, rut, dv))
+
+
+@router.post("/contribuyente/accesos")
+def contribuyente_accesos(p: PedidoAccesos, request: Request):
+    """Registro de ingresos con la clave tributaria (fecha, origen, IP). Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: situacion.accesos(s, rut, dv, p.pagina, p.por_pagina))
+
+
 @router.post("/contribuyente/perfil")
 def contribuyente_perfil(p: Credencial, request: Request):
     """Ficha del contribuyente según Mi SII: datos, domicilios, actividades, régimen y atributos,
-    representantes, socios y documentos autorizados. Solo para el RUT de login."""
+    representantes, socios, documentos autorizados, participaciones en otras sociedades,
+    historial (actividades terminadas, domicilios eliminados) y trámites. Solo RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: perfil.perfil(s, rut, dv))

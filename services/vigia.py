@@ -35,6 +35,9 @@ SONDAS_401 = {   # APIs JSON: sin sesión responden 401 (señal de que siguen ah
 }
 # Ficha de Mi SII: sin sesión responde 200 con codigoResp -2.
 SONDA_MISII = ("misii_ficha", "Ficha Mi SII", "https://misiir.sii.cl/cgi_misii/CViewCarta.cgi")
+# Tablas de Mi SII (situación, F29 del año): sin sesión, una página que carga el login.
+SONDA_MISII_TABLAS = ("misii_tablas", "Tablas Mi SII", "https://misiir.sii.cl/cgi_misii/client001.cgi",
+                      "manejaAutenticacion.js")
 SONDAS_LOGIN = {  # páginas de loa: sin sesión redirigen a /AUT2000/; si no existen, "Request Rejected"
     "bhe_emitidas": ("Informe BHE emitidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBhe.cgi"),
     "bhe_recibidas": ("Informe BHE recibidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBheRec.cgi"),
@@ -93,6 +96,15 @@ def sondas_sii(transport: httpx.BaseTransport | None = None) -> list[dict]:
             salida.append(_chequeo(id_, nombre, ok, "responde" if ok else
                                    f"respondió HTTP {r.status_code} sin el aviso de autenticación (¿cambió?)"))
         except (httpx.HTTPError, ValueError) as exc:
+            salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
+
+        id_, nombre, url, aviso = SONDA_MISII_TABLAS
+        try:
+            r = c.post(url, content="OPT=8&VIEW=1", headers={"Content-Type": "application/x-www-form-urlencoded"})
+            ok = r.status_code == 200 and aviso in r.text
+            salida.append(_chequeo(id_, nombre, ok, "responde" if ok else
+                                   f"respondió HTTP {r.status_code} sin la página de login (¿cambió?)"))
+        except httpx.HTTPError as exc:
             salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
 
         id_, nombre, url, aviso = SONDA_BTE

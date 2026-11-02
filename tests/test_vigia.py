@@ -27,6 +27,8 @@ def sii_sondas(form=FORM_OK, api_status=401, loa_movido=False, zeus_cortes=0):
         if req.url.host == "misiir.sii.cl":
             if loa_movido:
                 return httpx.Response(200, text="<html>Request Rejected</html>")
+            if req.url.path.endswith("client001.cgi"):
+                return httpx.Response(200, text="<script SRC='/AUT2000/js/manejaAutenticacion.js'></script>")
             return httpx.Response(200, json={"codigoResp": -2, "glosaRespuesta": "Error: Autenticacion"})
         if req.url.host == "zeusr.sii.cl":
             return httpx.Response(200, text=f"<html>{form}</html>")
@@ -55,7 +57,7 @@ def _estado(lista):
 # ── Sondas ───────────────────────────────────────────────────────────
 def test_sondas_todo_ok():
     est = _estado(vigia.sondas_sii(sii_sondas()))
-    assert set(est.values()) == {"ok"} and len(est) == 10
+    assert set(est.values()) == {"ok"} and len(est) == 11
 
 
 def test_detecta_cambio_en_formulario_de_login():
@@ -67,7 +69,7 @@ def test_detecta_cambio_en_formulario_de_login():
 def test_detecta_api_caida_y_pagina_movida():
     est = _estado(vigia.sondas_sii(sii_sondas(api_status=500, loa_movido=True)))
     assert est["api_rcv"] == est["api_f29"] == est["api_ventas_diarias"] == est["api_giros"] == "falla"
-    assert est["misii_ficha"] == "falla"
+    assert est["misii_ficha"] == est["misii_tablas"] == "falla"
     assert est["bhe_emitidas"] == est["bhe_recibidas"] == est["bte_terceros"] == "falla"
     assert est["login_formulario"] == "ok"
 

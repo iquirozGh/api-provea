@@ -38,7 +38,10 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/rcv/detalle` | `+operacion: compras\|ventas` → documento por documento con `otros_impuestos`; `solo_resumen` = tipos sin detalle (boletas); totales netos |
 | POST | `/v1/sii/ventas-diarias` | Boletas (35/38/39/41) y comprobantes de pago (48) por día, por tipo y del mes |
 | POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
-| POST | `/v1/sii/contribuyente/perfil` | Ficha Mi SII (sin período): datos, domicilios, actividades con código, régimen/atributos, representantes, socios (%), documentos autorizados; solo RUT de login |
+| POST | `/v1/sii/contribuyente/perfil` | Ficha Mi SII (sin período): datos, domicilios, actividades con código, régimen/atributos, representantes, socios (%), documentos autorizados, participaciones en otras sociedades, historial (actividades terminadas con motivo, domicilios eliminados) y trámites; solo RUT de login |
+| POST | `/v1/sii/contribuyente/situacion` | Semáforo verde/amarillo/rojo + motivos: cumplimiento (opc 118), anotaciones vigentes (opc 28), situaciones (OPT 8), contribuciones con cuotas (opc 34); solo RUT de login |
+| POST | `/v1/sii/f29/anual` | `{anio}` → F29 del año (Mi SII OPT 10): folio, fecha, estado, plazo (día 20) y `dias_atraso`; `meses_sin_declaracion` entre inicio y término de giro, solo si tiene actividad de 1ª categoría |
+| POST | `/v1/sii/contribuyente/accesos` | `{pagina, por_pagina≤500}` → ingresos con la clave (fecha, origen SII/TGR/eBoleta, IP), más recientes primero |
 
 Cuerpo: `{rut_login, clave, rut?, periodo}` (giros y perfil sin `periodo`). La sesión del SII la
 administra `services/sii/gestor.py` (ver "Operación").
@@ -56,7 +59,8 @@ del detalle RCV por volumen). Pedido mal formado: 422
   errores), `routes/v1.py`, `routes/sii.py`.
 - `services/sii/` — extractores puros (reciben una sesión y devuelven un dict; no guardan
   nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`, `f29.py`,
-  `honorarios.py`, `bte.py`, `ventas_diarias.py`, `giros.py`, `perfil.py`. Las pruebas
+  `honorarios.py`, `bte.py`, `ventas_diarias.py`, `giros.py`, `misii.py` (puertas de Mi SII: portada,
+  `CViewCarta` JSON, `client001` HTML), `perfil.py`, `situacion.py` (situación + accesos). Las pruebas
   reemplazan `sesion.TRANSPORTE` por un SII simulado: nunca se llama al SII real en tests.
 - `migrations/` — SQL numerado, se aplica en cada deploy.
 - `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
@@ -76,7 +80,7 @@ del detalle RCV por volumen). Pedido mal formado: 422
 - **Cupo**: 10 logins/minuto global; pausa mínima 0,25 s entre peticiones al SII.
 - **Vigía** (`scripts/vigia.py`, timer :03/:33): sondas sin claves (formulario de login,
   APIs www4/www2 responden 401, páginas de loa redirigen a login, zeus BTE avisa "no autenticado",
-  ficha Mi SII responde codigoResp -2; 10 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
+  ficha Mi SII responde codigoResp -2, tablas Mi SII cargan el login; 11 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
   por errores del SII, no del cliente). Avisa por Telegram al fallar (repite cada 6 h) y
   al recuperarse. Solo un entorno avisa: instalar prod apaga el vigía de test.
   Telegram: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `/etc/provea/api*.env`;
@@ -137,7 +141,15 @@ vecinos 8030/8031 · **api 8040/8041**.
   vacías = fila con `codigoError "1"`. Solo el RUT de login. Otras opciones del JS de Mi SII
   (`client001.cgi` OPT=N, `CViewCarta.cgi` opc=19/20/21/31…) quedan por explorar.
 
-## Mi SII: secciones exploradas (2026-11-02, sin construir aún)
+## Mi SII: secciones exploradas (2026-11-02)
+
+Construidas: perfil (112, 20, 21, 31, 115), situación (118, 28, OPT 8, 34), F29 anual (OPT 10),
+accesos (117). Barrido con 12 contribuyentes (personas 1ª y 2ª categoría, SpA, Ltda, EIRL).
+Hallazgos: puede haber anotación 4310 ("no ha presentado F29") con cumplimiento "Cumple";
+`tipoTermino` Z = reclasificación CIIU4 del 01-11-2018, T = término; propiedades traen cada
+cuota de contribuciones (VENCIDA/PORVENCER). Accesos (117) viene ordenado desc y acepta
+size=500; **los logins de esta API (HTTP) no aparecieron el mismo día** (¿demora o no los
+registra?): por confirmar. Mapa completo:
 
 POST a `misiir.sii.cl/cgi_misii/CViewCarta.cgi` (form) — JSON:
 - `opc=118` cumplimiento: `estado` ("Cumple sus obligaciones tributarias") + `atributos[]`

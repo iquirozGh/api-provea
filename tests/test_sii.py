@@ -15,12 +15,14 @@ class SIIFalso:
     """Imita las respuestas del SII. `clave_ok` decide si el login entrega sesión."""
 
     def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False, f29="vigente", n_bhe=3,
-                 bte=(), bte_paginas=1, zeus_cortes=0, rcv_diferida=False, multas=()):
+                 bte=(), bte_paginas=1, zeus_cortes=0, rcv_diferida=False, multas=(),
+                 anotacion=False, contribucion_vencida=False):
         self.clave_ok, self.cod_rcv, self.falla_red, self.f29 = clave_ok, cod_rcv, falla_red, f29
         self.n_bhe = n_bhe
         self.bte, self.bte_paginas, self.zeus_cortes = list(bte), bte_paginas, zeus_cortes
         self.pedidos_bte = []
         self.rcv_diferida, self.multas = rcv_diferida, list(multas)
+        self.anotacion, self.contribucion_vencida = anotacion, contribucion_vencida
         self.pedidos = []                  # (ruta, cuerpo) de las APIs JSON nuevas
         self.pedidos_bhe = []
         self.pedidos_rcv = []
@@ -141,6 +143,9 @@ class SIIFalso:
                 html = ("<html><meta charset=ISO-8859-1><script>var DatosCntrNow = "
                         + json.dumps(datos, ensure_ascii=False) + ";\nvar x = 1;</script></html>")
                 return httpx.Response(200, content=html.encode("utf-8"))
+            otra = self._misii(req)
+            if otra is not None:
+                return otra
             return httpx.Response(200, json={"codigoError": "0", "actEcos": [
                 {"codigoError": "0", "codigo": "472101", "descripcion": "VENTA AL POR MENOR",
                  "categoriaTributaria": "1", "afectoIva": "S", "fechaInicio": "23-09-2013"},
@@ -174,6 +179,75 @@ class SIIFalso:
             self.pedidos_bte.append(dict(req.url.params))
             return httpx.Response(200, content=self._informe_bte(req).encode("iso-8859-1"))
         return httpx.Response(200, text="<html>login</html>")
+
+    def _misii(self, req: httpx.Request) -> httpx.Response | None:
+        """Secciones de Mi SII (formas reales observadas); None = la ficha opc=112."""
+        q = dict(x.split("=", 1) for x in req.content.decode().split("&") if "=" in x)
+        opc, opt = q.get("opc"), q.get("OPT")
+        if req.url.path.endswith("client001.cgi"):
+            if opt == "8":
+                return httpx.Response(200, content=(
+                    "<table><tr><th>Fecha</th><th>Situación</th></tr><tr><td>20-07-2015</td>"
+                    "<td>Contribuyente autorizado a llevar su contabilidad computacional</td>"
+                    "<td>Está autorizado</td><td>Esta no es una situación anómala</td></tr></table>").encode("utf-8"))
+            if opt == "10" and q.get("PERIODO") == "2024":
+                return httpx.Response(200, content="<table></table><br>C&oacute;digo de error: -1.98.25".encode())
+            if opt == "10":
+                anio = q["PERIODO"]
+                filas = "".join(
+                    f"<tr><td>{anio}{m:02d}</td><td>{8000 + m}</td>"
+                    f"<td>{'15-03-' + anio if m == 2 else f'12-{m + 1:02d}-{anio}' if m < 12 else '12-01-2026'}</td>"
+                    f"<td></td><td>Vigente</td></tr>" for m in range(1, 13) if m != 7)
+                return httpx.Response(200, content=(
+                    "<table><thead><tr><th>Periodo</th></tr></thead>" + filas + "</table>").encode("utf-8"))
+            return None
+        if opc == "118":
+            return httpx.Response(200, json={"estado": "Cumple sus obligaciones tributarias", "atributos": [
+                {"atrCodigo": "NDIR", "cumple": "SI", "titulo": "No tener atrasos"},
+                {"atrCodigo": "DQDT", "cumple": "SI", "titulo": "No tener denuncias"}]})
+        if opc == "28":
+            if not self.anotacion:
+                return httpx.Response(200, json={"objSalida": None, "codigo": 97,
+                                                 "descripcion": "Contribuyente no posee observaciones"})
+            return httpx.Response(200, json={"codigo": 0, "objSalida": [{
+                "taltCodigo": "4310", "fechaActivacion": "24-09-2026", "cantTaltCodigo": 2,
+                "glosaSubstr": "Usted no ha presentado su F29. </p>\n\nPodría verse afectado.",
+                "accionStr": "Envíe la declaración faltante."}]})
+        if opc == "34":
+            cuotas = {"2026-4": {"condicion": "PORVENCER", "agno": 2026, "cuota": 4,
+                                 "fechaVencimiento": "30-11-2026", "totalPago": 22899}}
+            if self.contribucion_vencida:
+                cuotas["2026-3"] = {"condicion": "VENCIDA", "agno": 2026, "cuota": 3,
+                                    "fechaVencimiento": "30-09-2026", "totalPago": 22899}
+            return httpx.Response(200, json={"metaData": {"errors": None}, "data": {"8112-121-202": {
+                "rol": "121-202", "descripcionComuna": "SAN NICOLAS", "direccion": "EL LITRE LOTE 2",
+                "destino": "SITIO ERIAZO", "propietario": True, "cuotas": cuotas}}})
+        if opc == "117":
+            return httpx.Response(200, json={"state": "0", "historyDtos": {
+                "totalElements": 439, "totalPages": 9, "content": [
+                    {"evento": "AUT_LOGIN", "codigo": "P", "fechaHora": "2026-10-05T19:46:27.000-03:00",
+                     "ipOrigen": "179.60.90.2", "origen": "Servicio de Impuestos Internos",
+                     "descripcion": "SII-texto en evnt_descripcion"}]}})
+        if opc == "21":
+            return httpx.Response(200, json={"numRegistros": 1, "listHistoricoGiros": [
+                {"tacnCodigo": "472101", "tacnDesc": "VENTA AL POR MENOR", "categoriaTributaria": "1",
+                 "fechaInicio": "23-09-2013  00:00:00", "afectaIva": "S", "tipoTermino": "Z",
+                 "fechaTermino": "01-11-2018  01:59:08"}]})
+        if opc == "20":
+            return httpx.Response(200, json={"numRegistros": 2, "direccionesHistoricas": [
+                {"descripcion": "DOMICILIO", "dir": "AV. LAS BERMUDAS 26  COMUNA EL TABO", "cmna": "EL TABO",
+                 "histfechaevento": "09-05-2025  12:01:32", "evento": "ELIMINADO"}]})
+        if opc == "31":
+            return httpx.Response(200, json={"codigoError": 0, "listParticipSocio": [
+                {"rutSociedad": "76497170", "dvSociedad": "1", "razonSocial": "COMERCIAL MUJER LIMITADA",
+                 "fechaIncorpacion": "2006-03-31", "participacionCapital": "90", "participacionUtilidades": "95"}]})
+        if opc == "115":
+            return httpx.Response(200, json={"vigentes": None, "noVigentes": [
+                {"triacFolio": 1, "tiposTramite": "Inicio de Actividades", "estadoTramite": "Aprobado",
+                 "triacFechaCreacion": "13-03-2025", "triacFechaCambioEst": "14-03-2025", "comentario": "Ok."},
+                {"triacFolio": 2, "tiposTramite": "Verificación de Actividades", "estadoTramite": "Finalizado Internet",
+                 "triacFechaCreacion": "09-05-2025", "triacFechaCambioEst": "09-05-2025", "comentario": None}]})
+        return None
 
     def _informe_bte(self, req: httpx.Request) -> str:
         """Imita la tabla real del informe de BTE: el RUT de la sesión en el encabezado."""
@@ -597,3 +671,104 @@ def test_perfil_sesion_vencida_se_renueva(cliente, token, sii):
     assert _post(cliente, token, "/v1/sii/contribuyente/perfil").status_code == 200
     falso.expirar()                                                       # portada sin DatosCntrNow
     assert _post(cliente, token, "/v1/sii/contribuyente/perfil").status_code == 200 and falso.logins == 2
+
+
+# ── Perfil: historial, participaciones, trámites ─────────────────────
+def test_perfil_historial_y_tramites(cliente, token, sii):
+    sii()
+    js = _post(cliente, token, "/v1/sii/contribuyente/perfil").json()
+    act = js["historial"]["actividades_terminadas"][0]
+    assert act["codigo"] == "472101" and act["hasta"] == "2018-11-01"
+    assert act["motivo"] == "reclasificación de códigos SII (2018)"
+    dom = js["historial"]["domicilios_eliminados"][0]
+    assert dom["fecha"] == "2025-05-09" and dom["comuna"] == "EL TABO"
+    assert js["participaciones"] == [{"rut": "76497170-1", "nombre": "COMERCIAL MUJER LIMITADA", "desde": "2006-03-31",
+                                      "hasta": None, "participacion_capital": 90, "participacion_utilidades": 95}]
+    assert [x["folio"] for x in js["tramites"]] == [2, 1]                # más recientes primero
+    assert js["tramites"][1]["tipo"] == "Inicio de Actividades"
+
+
+# ── Situación ────────────────────────────────────────────────────────
+def test_situacion_verde(cliente, token, sii):
+    sii()
+    js = _post(cliente, token, "/v1/sii/contribuyente/situacion").json()
+    assert js["semaforo"] == "verde" and js["motivos"] == []
+    assert js["cumplimiento"]["cumple"] is True and len(js["cumplimiento"]["requisitos"]) == 2
+    assert js["observaciones"] == []
+    assert js["situaciones"][0]["situacion"].startswith("Contribuyente autorizado")
+    assert js["situaciones"][0]["fecha"] == "2015-07-20"
+    assert js["contribuciones"][0]["rol"] == "121-202" and js["contribuciones"][0]["vencido"] == 0
+
+
+def test_situacion_roja_por_anotacion_aunque_cumpla(cliente, token, sii):
+    sii(anotacion=True)
+    js = _post(cliente, token, "/v1/sii/contribuyente/situacion").json()
+    assert js["semaforo"] == "rojo" and js["cumplimiento"]["cumple"] is True
+    o = js["observaciones"][0]
+    assert o["codigo"] == "4310" and o["desde"] == "2026-09-24" and "</p>" not in o["descripcion"]
+
+
+def test_situacion_amarilla_por_contribuciones(cliente, token, sii):
+    sii(contribucion_vencida=True)
+    js = _post(cliente, token, "/v1/sii/contribuyente/situacion").json()
+    assert js["semaforo"] == "amarillo" and js["motivos"] == ["Contribuciones vencidas por $22.899"]
+    cuotas = js["contribuciones"][0]["cuotas"]
+    assert [c["cuota"] for c in cuotas] == [3, 4] and cuotas[0]["condicion"] == "VENCIDA"
+
+
+def test_situacion_solo_rut_de_login(cliente, token, sii):
+    sii()
+    assert _post(cliente, token, "/v1/sii/contribuyente/situacion", rut="15792098").status_code == 403
+
+
+def test_situacion_sesion_vencida_se_renueva(cliente, token, sii):
+    falso = sii()
+    assert _post(cliente, token, "/v1/sii/contribuyente/situacion").status_code == 200
+    falso.expirar()                                                       # CViewCarta -> codigoResp -2
+    assert _post(cliente, token, "/v1/sii/contribuyente/situacion").status_code == 200 and falso.logins == 2
+
+
+# ── F29 anual ────────────────────────────────────────────────────────
+def test_f29_anual(cliente, token, sii):
+    sii()
+    js = _post(cliente, token, "/v1/sii/f29/anual", anio=2025).json()
+    assert len(js["declaraciones"]) == 11 and js["meses_sin_declaracion"] == ["202507"]
+    feb = js["declaraciones"][1]
+    assert feb == {"periodo": "202502", "folio": 8002, "fecha_presentacion": "2025-03-15", "estado": "Vigente",
+                   "plazo": "2025-03-20", "dias_atraso": 0}
+    dic = js["declaraciones"][-1]
+    assert dic["plazo"] == "2026-01-20" and dic["dias_atraso"] == 0     # diciembre vence en enero
+    assert js["obligado_f29"] is True and js["inicio_actividades"] == "2013-09-23"
+
+
+def test_f29_anual_atraso(cliente, token, sii, monkeypatch):
+    from services.sii import f29
+    monkeypatch.setattr(f29, "DIA_PLAZO", 12)                             # todas las del 12 quedan al día
+    sii()
+    js = _post(cliente, token, "/v1/sii/f29/anual", anio=2025).json()
+    assert js["declaraciones"][1]["dias_atraso"] == 3 and js["atrasadas"] == 1
+
+
+def test_f29_anual_error_del_sii(cliente, token, sii):
+    sii()
+    r = _post(cliente, token, "/v1/sii/f29/anual", anio=2024)
+    assert r.status_code == 502 and r.json()["error"] == "sii_error" and "-1.98.25" in r.json()["mensaje"]
+
+
+def test_f29_anual_valida_anio(cliente, token, sii):
+    sii()
+    assert _post(cliente, token, "/v1/sii/f29/anual", anio=1990).status_code == 422
+
+
+# ── Accesos ──────────────────────────────────────────────────────────
+def test_accesos(cliente, token, sii):
+    falso = sii()
+    js = _post(cliente, token, "/v1/sii/contribuyente/accesos", pagina=2, por_pagina=20).json()
+    assert js["total"] == 439 and js["paginas"] == 9 and js["pagina"] == 2
+    assert js["accesos"][0]["ip"] == "179.60.90.2" and js["accesos"][0]["origen"] == "Servicio de Impuestos Internos"
+    assert falso.logins == 1
+
+
+def test_accesos_por_pagina_maximo(cliente, token, sii):
+    sii()
+    assert _post(cliente, token, "/v1/sii/contribuyente/accesos", por_pagina=501).status_code == 422

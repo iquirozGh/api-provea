@@ -5,6 +5,8 @@ Dos fuentes de misiir.sii.cl, con la misma sesión:
   domicilios y atributos: régimen, segmento, facturador, etc.).
 - `CViewCarta.cgi` con `opc=112` (POST): actividades económicas con código, representantes
   legales, socios con su participación y documentos autorizados (timbrajes).
+- Historial, también por `CViewCarta.cgi`: `opc=21` actividades terminadas, `opc=20` domicilios
+  eliminados, `opc=31` sociedades donde participa y `opc=115` trámites ante el SII.
 
 Rarezas observadas:
 - La portada se declara ISO-8859-1, pero el JSON embebido viene en UTF-8.
@@ -12,34 +14,13 @@ Rarezas observadas:
 - Las listas vacías vienen como una fila con `codigoError = "1"` ("no posee …").
 - Es la ficha del RUT de login: Mi SII no permite consultar otro RUT.
 """
-import json
-import re
-from datetime import datetime
+from services.sii import misii
+from services.sii.misii import fecha as _fecha
+from services.sii.sesion import SesionSII, SinAutorizacion
 
-import httpx
-
-from services.sii.sesion import ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion
-
-URL_HOME = "https://misiir.sii.cl/cgi_misii/siihome.cgi"
-URL_CARTA = "https://misiir.sii.cl/cgi_misii/CViewCarta.cgi"
-HEADERS_AJAX = {
-    "Accept": "application/json, text/javascript, */*; q=0.01",
-    "X-Requested-With": "XMLHttpRequest",
-    "Referer": URL_HOME,
-}
-
-
-def _fecha(texto) -> str | None:
-    """'2013-09-23 00:00:00.0' / '23-09-2013' -> '2013-09-23'."""
-    if not texto:
-        return None
-    texto = str(texto).strip()
-    for fmt, largo in (("%Y-%m-%d", 10), ("%d-%m-%Y", 10), ("%d/%m/%Y", 10)):
-        try:
-            return datetime.strptime(texto[:largo], fmt).date().isoformat()
-        except ValueError:
-            continue
-    return texto
+# Motivo de término de una actividad (tipoTermino). "Z" = el SII cambió su tabla de códigos
+# (CIIU4.CL, 01-11-2018) y dio por terminados los códigos antiguos.
+MOTIVOS_TERMINO = {"T": "término", "Z": "reclasificación de códigos SII (2018)"}
 
 
 def _texto(v) -> str | None:
@@ -73,42 +54,67 @@ def _vigente(d: dict) -> bool:
     return str(d.get("vigente") or "").upper() == "S" or (d.get("vigente") is None and not d.get("fechaTermino"))
 
 
-def _portada(s: SesionSII) -> dict:
-    try:
-        r = s.client.get(URL_HOME, headers={"Accept": "text/html"})
-        r.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise SIINoDisponible(f"Mi SII no respondió ({type(exc).__name__}).") from None
-    m = re.search(rb"DatosCntrNow\s*=\s*(\{.*?\});\s*\n", r.content, re.S)
-    if not m:
-        raise SesionExpirada("Mi SII no entregó los datos del contribuyente (¿sesión vencida?).")
-    try:
-        return json.loads(m.group(1).decode("utf-8", "replace"))
-    except ValueError:
-        raise ErrorSII("Mi SII cambió el formato de los datos del contribuyente.") from None
+def _historial(s: SesionSII) -> dict:
+    giros = misii.carta(s, "year=&opc=21&VIEW=1").get("listHistoricoGiros") or []
+    dirs = misii.carta(s, "year=&opc=20&VIEW=1").get("direccionesHistoricas") or []
+    return {
+        "actividades_terminadas": [{
+            "codigo": g.get("tacnCodigo"),
+            "descripcion": g.get("tacnDesc"),
+            "categoria": _numero(g.get("categoriaTributaria")),
+            "afecta_iva": str(g.get("afectaIva") or "").upper() == "S",
+            "desde": _fecha(g.get("fechaInicio")),
+            "hasta": _fecha(g.get("fechaTermino")),
+            "tipo_termino": g.get("tipoTermino"),
+            "motivo": MOTIVOS_TERMINO.get(g.get("tipoTermino")),
+        } for g in giros],
+        "domicilios_eliminados": [{
+            "tipo": _texto(d.get("descripcion")),
+            "direccion": _texto(d.get("dir")),
+            "comuna": _texto(d.get("cmna")),
+            "fecha": _fecha(d.get("histfechaevento")),
+            "evento": d.get("evento"),
+        } for d in dirs],
+    }
 
 
-def _ficha(s: SesionSII) -> dict:
-    try:
-        r = s.client.post(URL_CARTA, data={"opc": "112"}, headers=HEADERS_AJAX)
-        r.raise_for_status()
-        js = json.loads(r.content.decode("utf-8", "replace"))
-    except (httpx.HTTPError, ValueError) as exc:
-        raise SIINoDisponible(f"La ficha de Mi SII no respondió ({type(exc).__name__}).") from None
-    if js.get("codigoResp") == -2:
-        raise SesionExpirada("Mi SII dio por vencida la sesión.")
-    return js
+def _participaciones(s: SesionSII) -> list[dict]:
+    return [{
+        "rut": f"{x['rutSociedad']}-{x.get('dvSociedad')}" if x.get("rutSociedad") else None,
+        "nombre": _nombre(x),
+        "desde": _fecha(x.get("fechaIncorpacion")),
+        "hasta": _fecha(x.get("fechaFinParticipacion")),
+        "participacion_capital": _numero(x.get("participacionCapital")),
+        "participacion_utilidades": _numero(x.get("participacionUtilidades")),
+    } for x in misii.carta(s, "year=&opc=31&VIEW=1").get("listParticipSocio") or []]
+
+
+def _tramites(s: SesionSII) -> list[dict]:
+    js = misii.carta(s, "opc=115&VIEW=1")
+    salida = []
+    for vigente, lista in ((True, js.get("vigentes")), (False, js.get("noVigentes"))):
+        for x in lista or []:
+            salida.append({
+                "folio": x.get("triacFolio"),
+                "tipo": x.get("tiposTramite"),
+                "estado": x.get("estadoTramite"),
+                "vigente": vigente,
+                "fecha": _fecha(x.get("triacFechaCreacion")),
+                "fecha_estado": _fecha(x.get("triacFechaCambioEst")),
+                "comentario": _texto(x.get("comentario")),
+            })
+    return sorted(salida, key=lambda x: x["fecha"] or "", reverse=True)
 
 
 def perfil(s: SesionSII, rut: str, dv: str) -> dict:
     """Solo para el RUT de login."""
     if rut != s.rut:
         raise SinAutorizacion("Mi SII solo entrega la ficha del RUT con que se inicia sesión.")
-    portada = _portada(s)
+    portada = misii.portada(s)
     c = portada.get("contribuyente") or {}
     if str(c.get("rut") or "") != rut:
         raise SinAutorizacion(f"Mi SII entregó la ficha de otro RUT, no del {rut}-{dv}.")
-    ficha = _ficha(s)
+    ficha = misii.carta(s, "opc=112")
 
     actividades = [{
         "codigo": a.get("codigo"),
@@ -116,7 +122,7 @@ def perfil(s: SesionSII, rut: str, dv: str) -> dict:
         "categoria": _numero(a.get("categoriaTributaria")),
         "afecta_iva": str(a.get("afectoIva") or "").upper() == "S",
         "desde": _fecha(a.get("fechaInicio")),
-    } for a in _filas(ficha.get("actEcos"))]
+    } for a in misii.actividades(ficha)]
     categorias = {a["categoria"] for a in actividades}
     atributos = [{
         "codigo": a.get("atrCodigo"),
@@ -195,4 +201,7 @@ def perfil(s: SesionSII, rut: str, dv: str) -> dict:
             "folio_hasta": _numero(t.get("numeroFinal")),
             "fecha": _fecha(t.get("fechaLegalizacion")),
         } for t in _filas(ficha.get("timbrajes"))],
+        "participaciones": _participaciones(s),
+        "historial": _historial(s),
+        "tramites": _tramites(s),
     }
