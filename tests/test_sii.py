@@ -14,9 +14,12 @@ CLAVE = "clave-secreta-de-prueba"
 class SIIFalso:
     """Imita las respuestas del SII. `clave_ok` decide si el login entrega sesión."""
 
-    def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False, f29="vigente", n_bhe=3):
+    def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False, f29="vigente", n_bhe=3,
+                 bte=(), bte_paginas=1, zeus_cortes=0):
         self.clave_ok, self.cod_rcv, self.falla_red, self.f29 = clave_ok, cod_rcv, falla_red, f29
         self.n_bhe = n_bhe
+        self.bte, self.bte_paginas, self.zeus_cortes = list(bte), bte_paginas, zeus_cortes
+        self.pedidos_bte = []
         self.pedidos_bhe = []
         self.pedidos_rcv = []
         self.pedidos_f29 = []
@@ -30,6 +33,9 @@ class SIIFalso:
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.falla_red:
             raise httpx.ConnectError("sin red")
+        if req.url.host == "zeus.sii.cl" and self.zeus_cortes:
+            self.zeus_cortes -= 1
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
         if req.url.path.endswith("CAutInicio.cgi"):
             self.logins += 1
             ok = self.clave_ok and f"clave={CLAVE}" in req.content.decode()
@@ -44,6 +50,9 @@ class SIIFalso:
             # las páginas de loa redirigen a su propio /AUT2000/.
             if req.url.host == "www4.sii.cl":
                 return httpx.Response(401, text="<html>HTTP Status 401</html>")
+            if req.url.host == "zeus.sii.cl":         # zeus no redirige: avisa en la página
+                return httpx.Response(200, content="<html>Usted no se encuentra autenticado</html>"
+                                      .encode("iso-8859-1"))
             return httpx.Response(302, headers={"location": "https://loa.sii.cl/AUT2000/InicioAutenticacion/IngresoRutClave.html"})
         if req.url.path.endswith("getResumen"):
             cuerpo = json.loads(req.content)
@@ -78,7 +87,25 @@ class SIIFalso:
         if "TMBCOC_InformeMensualBhe" in req.url.path:
             self.pedidos_bhe.append(dict(req.url.params))
             return httpx.Response(200, content=self._informe_bhe(req).encode("iso-8859-1"))
+        if req.url.path.endswith("bte_indiv_cons2"):
+            self.pedidos_bte.append(dict(req.url.params))
+            return httpx.Response(200, content=self._informe_bte(req).encode("iso-8859-1"))
         return httpx.Response(200, text="<html>login</html>")
+
+    def _informe_bte(self, req: httpx.Request) -> str:
+        """Imita la tabla real del informe de BTE: el RUT de la sesión en el encabezado."""
+        pagina = int(req.url.params["PAGINA"])
+        filas = "".join(
+            f"<tr><td><a href='x'><img></a></td><td><div><font>{folio}\n</font></div></td>"
+            f"<td><font><a href='javascript:void(0);'>{estado}</a></font></td><td>18-09-2026\n</td>"
+            f"<td>16458204-3</td><td>RICOPÁN</td><td>18-09-2026</td><td>22630837-7</td>"
+            f"<td>CRISTÓBAL PÉREZ</td><td>70.796\n</td><td>10.796</td><td>60.000</td></tr>"
+            for folio, estado in self.bte[(pagina - 1) * 10:pagina * 10])
+        return ("<html><table><tr><td>RUT:</td><td><font> <b>16458204-3</b>\n</font></td></tr></table>"
+                f"<table><tr><td>Total Boletas : {len(self.bte)}</td>"
+                f"<td>P&aacute;gina {pagina} de {self.bte_paginas}</td></tr></table>"
+                "<table><tr><td colspan='4'>Boleta</td></tr>" + filas +
+                "<tr><td colspan='9'>(*)Totales</td><td>1</td><td>1</td><td>1</td></tr></table></html>")
 
     def _informe_bhe(self, req: httpx.Request) -> str:
         """Imita el HTML del informe mensual: 100 boletas por página, folios correlativos."""
@@ -302,3 +329,65 @@ def test_bhe_otro_rut_sin_permiso(cliente, token, sii):
     sii()
     r = _pedir_bhe(cliente, token, "emitidas", rut="15792098")
     assert r.status_code == 403 and r.json()["error"] == "sii_sin_autorizacion"
+
+
+# ── BTE de terceros ──────────────────────────────────────────────────
+def _pedir_bte(cliente, token, **extra):
+    cuerpo = {"rut_login": "16.458.204-3", "clave": CLAVE, "periodo": "202609", **extra}
+    return cliente.post("/v1/sii/honorarios/terceros", json=cuerpo,
+                        headers={"Authorization": f"Bearer {token}"})
+
+
+def test_bte_emitidas(cliente, token, sii):
+    falso = sii(bte=[(89, "VIG"), (90, "NUL")])
+    js = _pedir_bte(cliente, token).json()
+    b = js["boletas"][0]
+    assert b == {"folio": 89, "estado": "VIG", "anulada": False, "fecha": "2026-09-18",
+                 "fecha_emision": "2026-09-18", "prestador_rut": "22630837-7",
+                 "prestador_nombre": "CRISTÓBAL PÉREZ", "bruto": 70796, "retencion": 10796, "liquido": 60000}
+    assert js["boletas"][1]["anulada"] is True
+    assert js["totales"] == {"vigentes": 1, "anuladas": 1, "bruto": 70796, "retencion": 10796, "liquido": 60000}
+    assert falso.pedidos_bte[0]["MESM"] == "09" and falso.pedidos_bte[0]["ANOM"] == "2026"
+
+
+def test_bte_varias_paginas(cliente, token, sii):
+    falso = sii(bte=[(n, "VIG") for n in range(1, 26)], bte_paginas=3)
+    js = _pedir_bte(cliente, token).json()
+    assert len(js["boletas"]) == 25
+    assert [p["PAGINA"] for p in falso.pedidos_bte] == ["1", "2", "3"]
+
+
+def test_bte_sin_boletas(cliente, token, sii):
+    sii()
+    js = _pedir_bte(cliente, token).json()
+    assert js["boletas"] == [] and js["totales"]["vigentes"] == 0
+
+
+def test_bte_solo_rut_de_login(cliente, token, sii):
+    falso = sii()
+    r = _pedir_bte(cliente, token, rut="15792098")
+    assert r.status_code == 403 and r.json()["error"] == "sii_sin_autorizacion"
+    assert falso.pedidos_bte == []
+
+
+def test_bte_reintenta_cortes_de_zeus(cliente, token, sii, monkeypatch):
+    from services.sii import bte
+    monkeypatch.setattr(bte, "PAUSA_REINTENTO", 0)
+    sii(bte=[(89, "VIG")], zeus_cortes=2)
+    assert _pedir_bte(cliente, token).status_code == 200
+
+
+def test_bte_zeus_caido(cliente, token, sii, monkeypatch):
+    from services.sii import bte
+    monkeypatch.setattr(bte, "PAUSA_REINTENTO", 0)
+    sii(zeus_cortes=3)
+    r = _pedir_bte(cliente, token)
+    assert r.status_code == 502 and r.json()["error"] == "sii_no_disponible"
+
+
+def test_bte_renueva_sesion_vencida(cliente, token, sii):
+    falso = sii(bte=[(89, "VIG")])
+    assert _pedir_bte(cliente, token).status_code == 200
+    falso.expirar()                       # zeus responde 200 "no se encuentra autenticado"
+    r = _pedir_bte(cliente, token)
+    assert r.status_code == 200 and falso.logins == 2

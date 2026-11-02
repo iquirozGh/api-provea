@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import f29, honorarios, rcv
+from services.sii import bte, f29, honorarios, rcv
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -66,3 +66,10 @@ def honorarios_emitidas(p: PedidoPeriodo, request: Request):
 def honorarios_recibidas(p: PedidoPeriodo, request: Request):
     """Boletas de honorarios RECIBIDAS en el período (gasto, con retención a pagar)."""
     return _extraer(request, p, lambda s, rut, dv: honorarios.informe(s, "recibidas", rut, dv, p.periodo))
+
+
+@router.post("/honorarios/terceros")
+def honorarios_terceros(p: PedidoPeriodo, request: Request):
+    """BTE de terceros que EMITIÓ el contribuyente en el período (gasto, con retención a pagar).
+    El SII solo las entrega para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: bte.emitidas(s, rut, dv, p.periodo))

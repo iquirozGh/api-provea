@@ -33,6 +33,7 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/f29/estado` | F29 del período → `declarado`, `vigente` (Vigente manda; si no, la más reciente) e `historial` |
 | POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas |
 | POST | `/v1/sii/honorarios/recibidas` | BHE recibidas del mes (contraparte = emisor) + totales sin anuladas |
+| POST | `/v1/sii/honorarios/terceros` | BTE de terceros emitidas en el mes (prestador + retención) + totales sin anuladas; solo RUT de login |
 
 Todas reciben el mismo cuerpo `{rut_login, clave, rut?, periodo}`. La sesión del SII la
 administra `services/sii/gestor.py` (ver "Operación").
@@ -49,7 +50,7 @@ intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After`. Pedido m
   errores), `routes/v1.py`, `routes/sii.py`.
 - `services/sii/` — extractores puros (reciben una sesión y devuelven un dict; no guardan
   nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`, `f29.py`,
-  `honorarios.py`. Las pruebas
+  `honorarios.py`, `bte.py`. Las pruebas
   reemplazan `sesion.TRANSPORTE` por un SII simulado: nunca se llama al SII real en tests.
 - `migrations/` — SQL numerado, se aplica en cada deploy.
 - `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
@@ -61,13 +62,14 @@ intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After`. Pedido m
 
 - **Caché de sesión** por (RUT, clave) 10 min (`TTL`), llave = HMAC (la clave no se guarda;
   otra clave nunca reutiliza la sesión). Una credencial a la vez (candado por llave).
-- **Sesión vencida**: APIs JSON del SII responden **401**; loa redirige a su `/AUT2000/`
+- **Sesión vencida**: APIs JSON del SII responden **401**; loa redirige a su `/AUT2000/`;
+  zeus (BTE) responde 200 con "no se encuentra autenticado"
   → `SesionExpirada` → el gestor hace login de nuevo y reintenta una vez.
 - **Freno de clave** (`tb_login_fallido`, HMAC): clave ya rechazada → no se reintenta 24 h;
   2 rechazos de un RUT en 1 h → pausa 1 h. El SII bloquea claves por intentos fallidos.
 - **Cupo**: 10 logins/minuto global; pausa mínima 0,25 s entre peticiones al SII.
 - **Vigía** (`scripts/vigia.py`, timer :03/:33): sondas sin claves (formulario de login,
-  APIs responden 401, páginas de loa redirigen a login) + tráfico 24 h (≥3 fallas y ≥50%
+  APIs responden 401, páginas de loa redirigen a login, zeus BTE avisa "no autenticado") + tráfico 24 h (≥3 fallas y ≥50%
   por errores del SII, no del cliente). Avisa por Telegram al fallar (repite cada 6 h) y
   al recuperarse. Solo un entorno avisa: instalar prod apaga el vigía de test.
   Telegram: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `/etc/provea/api*.env`;
@@ -105,4 +107,8 @@ vecinos 8030/8031 · **api 8040/8041**.
   100 por página (`pagina_solicitada` desde 0). Sin permiso = página sin encabezado con
   "No ha sido posible completar su solicitud… I082". **Anulada** = estado 'A' **o**
   `fechaanulacion` con valor (el SII deja estado 'S').
-- Pendiente: BTE de terceros (zeus.sii.cl `bte_indiv_cons2`, tabla HTML).
+- BTE de terceros (zeus.sii.cl `bte_indiv_cons2?DIA=1&MESM=MM&ANOM=AAAA&TIPO=mensual&AUTEN=RUTCLAVE&CNTR=1&PAGINA=n`):
+  tabla HTML iso-8859-1, filas de 12 celdas (Ver, N°, Estado VIG/…, Fecha, RUT/nombre emisor,
+  fecha emisión, RUT/nombre "Receptor" = prestador, bruto, retenido, pagado); "Página X de Y"
+  (desde 1). **No recibe RUT**: entrega las del RUT de login (encabezado "RUT: …"); otro RUT
+  → 403. zeus corta conexiones a ratos → 3 intentos.

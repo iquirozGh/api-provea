@@ -31,6 +31,9 @@ SONDAS_LOGIN = {  # páginas de loa: sin sesión redirigen a /AUT2000/; si no ex
     "bhe_emitidas": ("Informe BHE emitidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBhe.cgi"),
     "bhe_recibidas": ("Informe BHE recibidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBheRec.cgi"),
 }
+# zeus no redirige sin sesión: responde 200 con este aviso (señal de que la página sigue ahí).
+SONDA_BTE = ("bte_terceros", "Informe BTE de terceros", "https://zeus.sii.cl/cvc_cgi/bte/bte_indiv_cons2",
+             "no se encuentra autenticado")
 
 
 def _chequeo(id_: str, nombre: str, ok: bool, detalle: str) -> dict:
@@ -71,6 +74,19 @@ def sondas_sii(transport: httpx.BaseTransport | None = None) -> list[dict]:
                                        f"respondió HTTP {r.status_code} (¿cambió de dirección?)"))
             except httpx.HTTPError as exc:
                 salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
+
+        id_, nombre, url, aviso = SONDA_BTE
+        try:
+            try:
+                r = c.get(url)
+            except httpx.HTTPError:          # zeus corta conexiones a ratos: un segundo intento
+                r = c.get(url)
+            r.encoding = "iso-8859-1"
+            ok = r.status_code == 200 and aviso in r.text
+            salida.append(_chequeo(id_, nombre, ok, "responde" if ok else
+                                   f"respondió HTTP {r.status_code} sin el aviso de sesión (¿cambió?)"))
+        except httpx.HTTPError as exc:
+            salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
     return salida
 
 

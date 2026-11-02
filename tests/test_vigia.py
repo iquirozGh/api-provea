@@ -13,8 +13,17 @@ FORM_OK = ('<form class="form-inline" method="post" action="/cgi_AUT2000/CAutIni
            'name="411"><input id="rutcntr" name="rutcntr"><input id="clave" type="password" name="clave"></form>')
 
 
-def sii_sondas(form=FORM_OK, api_status=401, loa_movido=False):
+def sii_sondas(form=FORM_OK, api_status=401, loa_movido=False, zeus_cortes=0):
+    cortes = [zeus_cortes]
+
     def responder(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "zeus.sii.cl":
+            if cortes[0]:
+                cortes[0] -= 1
+                raise httpx.RemoteProtocolError("Server disconnected")
+            if loa_movido:
+                return httpx.Response(200, text="<html>Request Rejected</html>")
+            return httpx.Response(200, content="<html>Usted no se encuentra autenticado</html>".encode("iso-8859-1"))
         if req.url.host == "zeusr.sii.cl":
             return httpx.Response(200, text=f"<html>{form}</html>")
         if req.url.host == "www4.sii.cl":
@@ -42,7 +51,7 @@ def _estado(lista):
 # ── Sondas ───────────────────────────────────────────────────────────
 def test_sondas_todo_ok():
     est = _estado(vigia.sondas_sii(sii_sondas()))
-    assert set(est.values()) == {"ok"} and len(est) == 5
+    assert set(est.values()) == {"ok"} and len(est) == 6
 
 
 def test_detecta_cambio_en_formulario_de_login():
@@ -54,8 +63,15 @@ def test_detecta_cambio_en_formulario_de_login():
 def test_detecta_api_caida_y_pagina_movida():
     est = _estado(vigia.sondas_sii(sii_sondas(api_status=500, loa_movido=True)))
     assert est["api_rcv"] == est["api_f29"] == "falla"
-    assert est["bhe_emitidas"] == est["bhe_recibidas"] == "falla"
+    assert est["bhe_emitidas"] == est["bhe_recibidas"] == est["bte_terceros"] == "falla"
     assert est["login_formulario"] == "ok"
+
+
+def test_sonda_bte_tolera_un_corte_de_zeus():
+    est = _estado(vigia.sondas_sii(sii_sondas(zeus_cortes=1)))
+    assert est["bte_terceros"] == "ok"
+    est = _estado(vigia.sondas_sii(sii_sondas(zeus_cortes=2)))
+    assert est["bte_terceros"] == "falla"
 
 
 # ── Tráfico ──────────────────────────────────────────────────────────
