@@ -1,0 +1,27 @@
+# api.provea.cl — PRODUCCIÓN (127.0.0.1:8040, sin exposición pública)
+# Lo instala scripts/instalar_vps.sh prod
+[Unit]
+Description=Provea API (prod)
+After=network.target
+
+[Service]
+User=provea-api
+Group=provea-api
+WorkingDirectory=/var/www/provea-api
+Environment=TZ=America/Santiago
+Environment=PROVEA_ENV=prod
+EnvironmentFile=/etc/provea/api.env
+ExecStart=/var/www/provea-api/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8040 --workers 1 --no-server-header
+Restart=always
+RestartSec=3
+
+# Endurecimiento: solo puede escribir en su carpeta data/.
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/provea-api/data
+
+[Install]
+WantedBy=multi-user.target

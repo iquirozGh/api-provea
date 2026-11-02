@@ -1,0 +1,58 @@
+# CLAUDE.md — api.provea.cl
+
+APIs privadas de Provea. Primera meta: extraer datos del SII (RCV, F29, honorarios…)
+por HTTP puro (sin navegador) y entregarlos como JSON. Uso exclusivo del dueño y de
+sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
+
+## Reglas inviolables
+
+1. **La API no guarda claves tributarias.** Las claves del SII viven cifradas en el
+   portal; llegan por petición, se usan en memoria y se descartan.
+2. **Nunca registrar** claves, cuerpos de petición ni cookies del SII (ni en logs, ni en
+   `tb_auditoria`, ni en mensajes de error).
+3. **Solo dentro del VPS.** Escucha en 127.0.0.1 (8040 prod / 8041 test). Fuera de dev,
+   la app responde 404 a toda conexión que no nazca en el VPS, salvo `/salud`.
+   Acceso humano: túnel SSH (`ssh -L 8041:127.0.0.1:8041 root@147.93.84.249` y abrir
+   http://localhost:8041/docs).
+4. Tokens: solo su HMAC (con `SECRET_KEY`) en la BD. Se crean con
+   `scripts/crear_cliente.py` y se muestran una sola vez. En el VPS correrlo como el
+   usuario del servicio (si no, los archivos de la BD quedan de root y el servicio no escribe):
+   `cd /var/www/provea-api-test && set -a && . /etc/provea/api.test.env && set +a &&
+   runuser -u provea-api-test -- env PROVEA_ENV=test SECRET_KEY="$SECRET_KEY" venv/bin/python scripts/crear_cliente.py --env test --nombre portal`
+5. Secretos solo en `/etc/provea/api*.env` (VPS) o `.env` (PC). Nunca en el repo.
+6. **Prod lo publica el dueño.** La IA despliega a test; a prod solo si se lo piden.
+
+## Estructura
+
+- `app/` — FastAPI: `config.py` (entornos), `database.py` (SQLite + migraciones),
+  `security.py` (tokens), `main.py` (filtro solo-local, bitácora, `/salud`), `routes/v1.py`.
+- `migrations/` — SQL numerado, se aplica en cada deploy.
+- `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
+- `deploy/` — servicios systemd e `instalar_vps.sh` (instalación inicial por entorno).
+- `lab/` — pruebas de concepto (no se despliegan). `poc_login_sii.py`: login SII por HTTP.
+- `tests/` — pytest; el deploy no avanza si fallan.
+
+## Comandos
+
+```bash
+venv\Scripts\activate
+python -m pytest -q                         # pruebas
+uvicorn app.main:app --reload --port 8040   # local (dev, /docs abierto)
+python scripts/deploy.py test               # deploy a test
+```
+
+## Patrón de referencia
+
+Copiado de `licitaciones.provea.cl` (mismo VPS): usuario de sistema por entorno,
+systemd endurecido (`ProtectSystem=strict`), deploy zip+SFTP con pruebas, respaldo
+y migraciones. Mapa de puertos del VPS: portal 8001/8011 · licitaciones 8020/8021 ·
+vecinos 8030/8031 · **api 8040/8041**.
+
+## Hallazgos del SII (Fase 1)
+
+- Login: GET página de login → POST `https://zeusr.sii.cl/cgi_AUT2000/CAutInicio.cgi`
+  con `rut` (sin ceros a la izquierda), `dv`, `referencia`, `411`="", `rutcntr`, `clave`.
+  Éxito = cookie `CSESSIONID` (más `TOKEN`, `NETSCAPE_LIVEWIRE.*`).
+- Funciona desde la IP del VPS (sin bloqueo de datacenter).
+- RCV `getResumen`: `conversationId` = CSESSIONID; exige encabezados de Chrome.
+  Código 99 "Autenticado no esta autorizado…" = el RUT consultado no corresponde.

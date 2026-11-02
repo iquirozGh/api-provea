@@ -1,0 +1,5 @@
+# Solo en el equipo local (deploy y pruebas). No se instala en el VPS.
+-r requirements.txt
+paramiko==3.5.0
+pytest==8.3.4
+keyring==25.5.0             # lab/: leer claves del Administrador de credenciales de Windows

@@ -1,0 +1,27 @@
+# api.provea.cl — TEST (127.0.0.1:8041, sin exposición pública)
+# Lo instala scripts/instalar_vps.sh test
+[Unit]
+Description=Provea API (test)
+After=network.target
+
+[Service]
+User=provea-api-test
+Group=provea-api-test
+WorkingDirectory=/var/www/provea-api-test
+Environment=TZ=America/Santiago
+Environment=PROVEA_ENV=test
+EnvironmentFile=/etc/provea/api.test.env
+ExecStart=/var/www/provea-api-test/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8041 --workers 1 --no-server-header
+Restart=always
+RestartSec=3
+
+# Endurecimiento: solo puede escribir en su carpeta data/.
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/provea-api-test/data
+
+[Install]
+WantedBy=multi-user.target
