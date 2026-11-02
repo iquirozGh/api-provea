@@ -8,7 +8,7 @@ from datetime import datetime
 
 import httpx
 
-from services.sii.sesion import ErrorSII, SesionSII, SIINoDisponible, SinAutorizacion
+from services.sii.sesion import ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion
 
 URLS = {
     "emitidas": "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBhe.cgi",
@@ -96,7 +96,7 @@ def _pagina(s: SesionSII, tipo: str, rut: str, dv: str, periodo: str, pagina: in
     except httpx.HTTPError as exc:
         raise SIINoDisponible(f"El informe de honorarios no respondió ({type(exc).__name__}).") from None
     if r.status_code in (301, 302, 303):
-        raise ErrorSII("El SII pidió volver a iniciar sesión en honorarios.")
+        raise SesionExpirada("El SII pidió volver a iniciar sesión en honorarios.")
     if r.status_code != 200:
         raise SIINoDisponible(f"El informe de honorarios respondió HTTP {r.status_code}.")
     r.encoding = "iso-8859-1"

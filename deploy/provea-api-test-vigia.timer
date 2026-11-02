@@ -1,0 +1,10 @@
+# Cada 30 min, lejos de los timers de los otros sitios (:07/:14/:22/:29/:37/:44/:52/:59).
+[Unit]
+Description=Provea API (test) - vigia cada 30 min
+
+[Timer]
+OnCalendar=*-*-* *:03,33:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

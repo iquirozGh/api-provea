@@ -31,7 +31,15 @@ fi
 chown root:root "$ENVFILE"
 chmod 600 "$ENVFILE"   # lo lee systemd (root) al arrancar
 
-cp "$(dirname "$0")/$SERVICIO.service" /etc/systemd/system/
+AQUI="$(dirname "$0")"
+cp "$AQUI/$SERVICIO.service" "$AQUI/$SERVICIO-vigia.service" "$AQUI/$SERVICIO-vigia.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable "$SERVICIO"
-echo "Listo: $SERVICIO habilitado (arranca con el primer deploy)."
+systemctl enable --now "$SERVICIO-vigia.timer"
+# Un solo vigía avisa: al existir prod, el de test se apaga (evita avisos duplicados).
+if [ "$ENV" = prod ]; then
+  systemctl disable --now provea-api-test-vigia.timer 2>/dev/null || true
+fi
+echo "Listo: $SERVICIO habilitado (arranca con el primer deploy) y vigía cada 30 min."
+echo "Avisos Telegram: agregar TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID a $ENVFILE"
+echo "  y probar con: scripts/vigia.py --prueba"

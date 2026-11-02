@@ -20,14 +20,31 @@ class SIIFalso:
         self.pedidos_bhe = []
         self.pedidos_rcv = []
         self.pedidos_f29 = []
+        self.logins = 0
+        self.validas: set[str] = set()     # sesiones que el SII todavía reconoce
+
+    def expirar(self):
+        """El SII olvida todas las sesiones (como al vencer por tiempo)."""
+        self.validas.clear()
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.falla_red:
             raise httpx.ConnectError("sin red")
         if req.url.path.endswith("CAutInicio.cgi"):
+            self.logins += 1
             ok = self.clave_ok and f"clave={CLAVE}" in req.content.decode()
-            cookies = [("set-cookie", "CSESSIONID=SESION123; Domain=.sii.cl; Path=/")] if ok else []
+            sid = f"SESION{self.logins}"
+            cookies = [("set-cookie", f"CSESSIONID={sid}; Domain=.sii.cl; Path=/")] if ok else []
+            if ok:
+                self.validas.add(sid)
             return httpx.Response(200, headers=cookies, text="<html>ok</html>")
+        if req.url.host != "zeusr.sii.cl" and req.headers.get("cookie", "").split("CSESSIONID=")[-1].split(";")[0] \
+                not in self.validas:
+            # Sesión desconocida, como el SII real: las APIs JSON (www4) responden 401;
+            # las páginas de loa redirigen a su propio /AUT2000/.
+            if req.url.host == "www4.sii.cl":
+                return httpx.Response(401, text="<html>HTTP Status 401</html>")
+            return httpx.Response(302, headers={"location": "https://loa.sii.cl/AUT2000/InicioAutenticacion/IngresoRutClave.html"})
         if req.url.path.endswith("getResumen"):
             cuerpo = json.loads(req.content)
             self.pedidos_rcv.append(cuerpo)
@@ -126,7 +143,7 @@ def test_rcv_resumen_ok(cliente, token, sii):
     assert js["compras"]["detalle"][0]["tipo_doc"] == 33
     assert js["compras"]["detalle"][0]["exento"] == 0          # None del SII -> 0
     # conversationId = la cookie de sesión
-    assert falso.pedidos_rcv[0]["metaData"]["conversationId"] == "SESION123"
+    assert falso.pedidos_rcv[0]["metaData"]["conversationId"] == "SESION1"
 
 
 def test_notas_de_credito_restan(cliente, token, sii):

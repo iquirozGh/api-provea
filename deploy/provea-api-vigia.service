@@ -1,0 +1,20 @@
+# Vigía de api.provea.cl (prod): sondas al SII sin claves + tráfico real -> avisos Telegram.
+# Lo instala deploy/instalar_vps.sh prod
+[Unit]
+Description=Provea API (prod) - vigia
+
+[Service]
+Type=oneshot
+User=provea-api
+Group=provea-api
+WorkingDirectory=/var/www/provea-api
+Environment=TZ=America/Santiago
+Environment=PROVEA_ENV=prod
+EnvironmentFile=/etc/provea/api.env
+ExecStart=/var/www/provea-api/venv/bin/python scripts/vigia.py
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/provea-api/data

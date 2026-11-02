@@ -1,0 +1,20 @@
+# Vigía de api.provea.cl (test): sondas al SII sin claves + tráfico real -> avisos Telegram.
+# Lo instala deploy/instalar_vps.sh test
+[Unit]
+Description=Provea API (test) - vigia
+
+[Service]
+Type=oneshot
+User=provea-api-test
+Group=provea-api-test
+WorkingDirectory=/var/www/provea-api-test
+Environment=TZ=America/Santiago
+Environment=PROVEA_ENV=test
+EnvironmentFile=/etc/provea/api.test.env
+ExecStart=/var/www/provea-api-test/venv/bin/python scripts/vigia.py
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/provea-api-test/data

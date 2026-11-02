@@ -6,6 +6,9 @@ Uso:
 
 La clave se usa solo para el POST de login y no se guarda en el objeto.
 """
+import threading
+import time
+
 import httpx
 
 from services.sii.rut import separar_rut
@@ -47,6 +50,47 @@ class SIINoDisponible(ErrorSII):
     codigo = "sii_no_disponible"
 
 
+class SesionExpirada(ErrorSII):
+    """El SII ya no reconoce la sesión (la mandó al login). El gestor reintenta una vez."""
+    codigo = "sii_sesion_expirada"
+
+
+class FrenoLogin(ErrorSII):
+    """No se intenta el login para no gatillar el bloqueo de la clave en el SII."""
+    codigo = "sii_freno_login"
+
+
+class LimiteSII(ErrorSII):
+    """Demasiados logins en poco tiempo: se pide reintentar más tarde."""
+    codigo = "limite_sii"
+
+    def __init__(self, mensaje: str, reintentar_en: int):
+        super().__init__(mensaje)
+        self.reintentar_en = reintentar_en
+
+
+# Ritmo global: un respiro mínimo entre peticiones al SII, para todas las sesiones
+# juntas. Con un solo proceso (workers=1) basta un candado en memoria.
+PAUSA_MIN = 0.25
+_ritmo_lock = threading.Lock()
+_ultima_peticion = 0.0
+
+
+def _respetar_ritmo(_request: httpx.Request) -> None:
+    global _ultima_peticion
+    with _ritmo_lock:
+        espera = _ultima_peticion + PAUSA_MIN - time.monotonic()
+        if espera > 0:
+            time.sleep(espera)
+        _ultima_peticion = time.monotonic()
+
+
+def sesion_rechazada(r: httpx.Response) -> bool:
+    """¿El SII desconoce la sesión? Las APIs JSON responden 401; las páginas
+    redirigen al login (zeusr.sii.cl o /AUT2000/ del mismo sitio)."""
+    return r.status_code == 401 or r.url.host == "zeusr.sii.cl" or "/AUT2000/" in r.url.path
+
+
 class SesionSII:
     def __init__(self, client: httpx.Client, rut: str, dv: str):
         self.client = client
@@ -65,7 +109,8 @@ class SesionSII:
     def iniciar(cls, rut: str, clave: str, transport: httpx.BaseTransport | None = None) -> "SesionSII":
         cuerpo, dv = separar_rut(rut)
         client = httpx.Client(timeout=30, follow_redirects=True, transport=transport or TRANSPORTE,
-                              headers={"User-Agent": UA, **HEADERS_CHROME})
+                              headers={"User-Agent": UA, **HEADERS_CHROME},
+                              event_hooks={"request": [_respetar_ritmo]})
         try:
             client.get(LOGIN_PAGE)
             client.post(LOGIN_POST,

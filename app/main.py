@@ -9,7 +9,8 @@ from app import config
 from app.database import conectar
 from app.routes import sii, v1
 from app.security import TokenInvalido
-from services.sii.sesion import ErrorSII, LoginRechazado, SIINoDisponible, SinAutorizacion
+from services.sii.sesion import (ErrorSII, FrenoLogin, LimiteSII, LoginRechazado, SIINoDisponible,
+                                 SinAutorizacion)
 
 # Swagger (/docs) queda disponible, pero fuera de dev solo se alcanza desde el VPS
 # (túnel SSH): el filtro de abajo lo esconde de internet.
@@ -19,13 +20,15 @@ app.include_router(sii.router)
 
 
 @app.exception_handler(TokenInvalido)
-async def _token_invalido(_request: Request, _exc):
+async def _token_invalido(request: Request, _exc):
+    request.state.error = "token_invalido"
     return JSONResponse({"error": "token_invalido"}, status_code=401,
                         headers={"WWW-Authenticate": "Bearer"})
 
 
 @app.exception_handler(RequestValidationError)
-async def _validacion(_request: Request, exc: RequestValidationError):
+async def _validacion(request: Request, exc: RequestValidationError):
+    request.state.error = "pedido_invalido"
     # La respuesta por defecto de FastAPI repite lo recibido ("input"), y ahí
     # puede venir la clave del SII: se devuelve solo qué campo falló y por qué.
     errores = [{"campo": ".".join(str(x) for x in e.get("loc", ())[1:]), "error": e.get("msg", "")}
@@ -33,12 +36,15 @@ async def _validacion(_request: Request, exc: RequestValidationError):
     return JSONResponse({"error": "pedido_invalido", "detalle": errores}, status_code=422)
 
 
-_HTTP_POR_ERROR_SII = {LoginRechazado: 422, SinAutorizacion: 403, SIINoDisponible: 502}
+_HTTP_POR_ERROR_SII = {LoginRechazado: 422, SinAutorizacion: 403, SIINoDisponible: 502,
+                       FrenoLogin: 423, LimiteSII: 429}
 
 
 @app.exception_handler(ErrorSII)
-async def _error_sii(_request: Request, exc: ErrorSII):
-    return JSONResponse({"error": exc.codigo, "mensaje": str(exc)},
+async def _error_sii(request: Request, exc: ErrorSII):
+    request.state.error = exc.codigo
+    headers = {"Retry-After": str(exc.reintentar_en)} if isinstance(exc, LimiteSII) else None
+    return JSONResponse({"error": exc.codigo, "mensaje": str(exc)}, headers=headers,
                         status_code=_HTTP_POR_ERROR_SII.get(type(exc), 502))
 
 
@@ -62,10 +68,12 @@ async def filtro_y_bitacora(request: Request, call_next):
     if ruta.startswith("/v1/"):
         con = conectar()
         try:
-            con.execute("INSERT INTO tb_auditoria (cliente_id, metodo, ruta, codigo, ms, ip) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
+            reusada = getattr(request.state, "sesion_reusada", None)
+            con.execute("INSERT INTO tb_auditoria (cliente_id, metodo, ruta, codigo, ms, ip, error, "
+                        "sesion_reusada) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (getattr(request.state, "cliente_id", None), request.method, ruta,
-                         resp.status_code, ms, _ip(request)))
+                         resp.status_code, ms, _ip(request), getattr(request.state, "error", None),
+                         None if reusada is None else int(reusada)))
             con.commit()
         finally:
             con.close()

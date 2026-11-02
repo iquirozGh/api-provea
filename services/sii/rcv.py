@@ -6,7 +6,8 @@ import uuid
 
 import httpx
 
-from services.sii.sesion import ErrorSII, SesionSII, SIINoDisponible, SinAutorizacion
+from services.sii.sesion import (ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion,
+                                 sesion_rechazada)
 
 URL_RESUMEN = "https://www4.sii.cl/consdcvinternetui/services/data/facadeService/getResumen"
 NS_RESUMEN = "cl.sii.sdi.lob.diii.consdcv.data.api.interfaces.FacadeService/getResumen"
@@ -71,6 +72,8 @@ def _operacion(s: SesionSII, rut: str, dv: str, periodo: str, operacion: str) ->
     }
     try:
         r = s.client.post(URL_RESUMEN, json=payload, headers=HEADERS_RCV)
+        if sesion_rechazada(r):
+            raise SesionExpirada("La sesión del SII venció.")
         r.raise_for_status()
         js = r.json()
     except (httpx.HTTPError, ValueError) as exc:

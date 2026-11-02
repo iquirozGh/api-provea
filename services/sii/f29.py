@@ -7,7 +7,8 @@ from datetime import datetime
 
 import httpx
 
-from services.sii.sesion import ErrorSII, SesionSII, SIINoDisponible, SinAutorizacion
+from services.sii.sesion import (ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion,
+                                 sesion_rechazada)
 
 URL_ESTADO = ("https://www4.sii.cl/propuestaf29ui/services/data/"
               "facadeAdapterService/getDeclaracionConEstados")
@@ -55,6 +56,8 @@ def estado(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
     }
     try:
         r = s.client.post(URL_ESTADO, json=payload, headers=HEADERS_F29)
+        if sesion_rechazada(r):
+            raise SesionExpirada("La sesión del SII venció.")
         r.raise_for_status()
         js = r.json()
     except (httpx.HTTPError, ValueError) as exc:

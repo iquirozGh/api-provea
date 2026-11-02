@@ -28,16 +28,18 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 |---|---|---|
 | GET | `/salud` | Estado del servicio (única ruta visible desde afuera) |
 | GET | `/v1/yo` | Quién soy según mi token |
+| GET | `/v1/estado` | Tablero: sesiones en caché, vigía, uso 24 h por ruta (sin RUT) |
 | POST | `/v1/sii/rcv/resumen` | RCV del período `{rut_login, clave, rut?, periodo:"AAAAMM"}` → ventas/compras: detalle tal cual el SII (+`signo`) y totales netos (NC 60/61/112 restan) |
 | POST | `/v1/sii/f29/estado` | F29 del período → `declarado`, `vigente` (Vigente manda; si no, la más reciente) e `historial` |
 | POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas |
 | POST | `/v1/sii/honorarios/recibidas` | BHE recibidas del mes (contraparte = emisor) + totales sin anuladas |
 
-Todas reciben el mismo cuerpo `{rut_login, clave, rut?, periodo}`; cada llamada hace
-su propio login y lo cierra (sin caché de sesión todavía).
+Todas reciben el mismo cuerpo `{rut_login, clave, rut?, periodo}`. La sesión del SII la
+administra `services/sii/gestor.py` (ver "Operación").
 
 Errores del SII (`{"error": código, "mensaje"}`): `sii_login_rechazado` 422 ·
-`sii_sin_autorizacion` 403 · `sii_no_disponible` 502. Pedido mal formado: 422
+`sii_sin_autorizacion` 403 · `sii_no_disponible` 502 · `sii_freno_login` 423 (no se
+intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After`. Pedido mal formado: 422
 `pedido_invalido` (sin repetir lo recibido: ahí viene la clave).
 
 ## Estructura
@@ -54,6 +56,22 @@ Errores del SII (`{"error": código, "mensaje"}`): `sii_login_rechazado` 422 ·
 - `deploy/` — servicios systemd e `instalar_vps.sh` (instalación inicial por entorno).
 - `lab/` — pruebas de concepto (no se despliegan). `poc_login_sii.py`: login SII por HTTP.
 - `tests/` — pytest; el deploy no avanza si fallan.
+
+## Operación (Fase 4)
+
+- **Caché de sesión** por (RUT, clave) 10 min (`TTL`), llave = HMAC (la clave no se guarda;
+  otra clave nunca reutiliza la sesión). Una credencial a la vez (candado por llave).
+- **Sesión vencida**: APIs JSON del SII responden **401**; loa redirige a su `/AUT2000/`
+  → `SesionExpirada` → el gestor hace login de nuevo y reintenta una vez.
+- **Freno de clave** (`tb_login_fallido`, HMAC): clave ya rechazada → no se reintenta 24 h;
+  2 rechazos de un RUT en 1 h → pausa 1 h. El SII bloquea claves por intentos fallidos.
+- **Cupo**: 10 logins/minuto global; pausa mínima 0,25 s entre peticiones al SII.
+- **Vigía** (`scripts/vigia.py`, timer :03/:33): sondas sin claves (formulario de login,
+  APIs responden 401, páginas de loa redirigen a login) + tráfico 24 h (≥3 fallas y ≥50%
+  por errores del SII, no del cliente). Avisa por Telegram al fallar (repite cada 6 h) y
+  al recuperarse. Solo un entorno avisa: instalar prod apaga el vigía de test.
+  Telegram: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `/etc/provea/api*.env`;
+  probar con `scripts/vigia.py --prueba`.
 
 ## Comandos
 

@@ -37,3 +37,20 @@ def token():
 def solo_local(monkeypatch):
     """Simula test/prod: la app solo atiende conexiones desde el VPS."""
     monkeypatch.setattr(config, "SOLO_LOCAL", True)
+
+
+@pytest.fixture(autouse=True)
+def _estado_limpio(monkeypatch):
+    """Cada prueba parte sin sesiones en caché, sin frenos y sin pausas entre peticiones."""
+    from services.sii import sesion
+    from services.sii.gestor import gestor
+    monkeypatch.setattr(sesion, "PAUSA_MIN", 0)
+    gestor.reiniciar()
+    con = conectar()
+    try:
+        con.execute("DELETE FROM tb_login_fallido")
+        con.commit()
+    finally:
+        con.close()
+    yield
+    gestor.reiniciar()
