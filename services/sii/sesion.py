@@ -55,6 +55,11 @@ class SesionExpirada(ErrorSII):
     codigo = "sii_sesion_expirada"
 
 
+class ConsultaDiferida(ErrorSII):
+    """El SII no entrega la consulta en línea (demasiados documentos): exige descarga diferida."""
+    codigo = "sii_consulta_diferida"
+
+
 class FrenoLogin(ErrorSII):
     """No se intenta el login para no gatillar el bloqueo de la clave en el SII."""
     codigo = "sii_freno_login"

@@ -24,10 +24,17 @@ MIN_FALLAS, MIN_PROPORCION = 3, 0.5
 
 CAMPOS_LOGIN = {"rut", "dv", "referencia", "411", "rutcntr", "clave"}
 SONDAS_401 = {   # APIs JSON: sin sesión responden 401 (señal de que siguen ahí)
-    "api_rcv": ("API del RCV", "https://www4.sii.cl/consdcvinternetui/services/data/facadeService/getResumen"),
-    "api_f29": ("API del F29", "https://www4.sii.cl/propuestaf29ui/services/data/"
-                               "facadeAdapterService/getDeclaracionConEstados"),
+    "api_rcv": ("API del RCV", "POST", "https://www4.sii.cl/consdcvinternetui/services/data/facadeService/getResumen"),
+    "api_f29": ("API del F29", "POST", "https://www4.sii.cl/propuestaf29ui/services/data/"
+                                       "facadeAdapterService/getDeclaracionConEstados"),
+    "api_f29_propuesta": ("API propuesta F29", "POST", "https://www4.sii.cl/propuestaf29ui/services/data/"
+                          "facadeAdapterService/getDeclaracionConCondicionesYTipoPropuesta"),
+    "api_ventas_diarias": ("API ventas diarias", "POST", "https://www4.sii.cl/complementoscvui/services/data/"
+                           "facadeServiceBoletasDiarias/obtieneListaBoletasMes"),
+    "api_giros": ("API pago de giros", "GET", "https://www2.sii.cl/pagogiro-ms/api/listar-ctacte"),
 }
+# Ficha de Mi SII: sin sesión responde 200 con codigoResp -2.
+SONDA_MISII = ("misii_ficha", "Ficha Mi SII", "https://misiir.sii.cl/cgi_misii/CViewCarta.cgi")
 SONDAS_LOGIN = {  # páginas de loa: sin sesión redirigen a /AUT2000/; si no existen, "Request Rejected"
     "bhe_emitidas": ("Informe BHE emitidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBhe.cgi"),
     "bhe_recibidas": ("Informe BHE recibidas", "https://loa.sii.cl/cgi_IMT/TMBCOC_InformeMensualBheRec.cgi"),
@@ -61,10 +68,10 @@ def sondas_sii(transport: httpx.BaseTransport | None = None) -> list[dict]:
             salida.append(_chequeo("login_formulario", "Formulario de login del SII", False,
                                    f"no responde ({type(exc).__name__})"))
 
-        for id_, (nombre, url) in SONDAS_401.items():
+        for id_, (nombre, metodo, url) in SONDAS_401.items():
             try:
-                r = c.post(url, json={"metaData": {}, "data": {}},
-                           headers={"Accept": "application/json, text/plain, */*"})
+                r = c.request(metodo, url, json={"metaData": {}, "data": {}} if metodo == "POST" else None,
+                              headers={"Accept": "application/json, text/plain, */*"})
                 salida.append(_chequeo(id_, nombre, r.status_code == 401,
                                        "responde" if r.status_code == 401 else f"respondió HTTP {r.status_code}"))
             except httpx.HTTPError as exc:
@@ -78,6 +85,15 @@ def sondas_sii(transport: httpx.BaseTransport | None = None) -> list[dict]:
                                        f"respondió HTTP {r.status_code} (¿cambió de dirección?)"))
             except httpx.HTTPError as exc:
                 salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
+
+        id_, nombre, url = SONDA_MISII
+        try:
+            r = c.post(url, data={"opc": "112"})
+            ok = r.status_code == 200 and r.json().get("codigoResp") == -2
+            salida.append(_chequeo(id_, nombre, ok, "responde" if ok else
+                                   f"respondió HTTP {r.status_code} sin el aviso de autenticación (¿cambió?)"))
+        except (httpx.HTTPError, ValueError) as exc:
+            salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
 
         id_, nombre, url, aviso = SONDA_BTE
         try:

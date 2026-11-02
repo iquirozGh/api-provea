@@ -5,12 +5,13 @@ memoria para el login y se descarta. Nunca se registra. La sesión del SII la
 administra el gestor (reutilización por unos minutos y frenos de seguridad).
 """
 from collections.abc import Callable
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bte, f29, honorarios, rcv
+from services.sii import bte, f29, giros, honorarios, perfil, rcv, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -36,7 +37,11 @@ class PedidoPeriodo(Credencial):
     periodo: str = Field(pattern=r"^20\d{2}(0[1-9]|1[0-2])$", description="AAAAMM, ej. 202610")
 
 
-def _extraer(request: Request, p: PedidoPeriodo, fn: Callable[[SesionSII, str, str], dict]) -> dict:
+class PedidoDetalle(PedidoPeriodo):
+    operacion: Literal["compras", "ventas"] = Field(description="Qué libro traer documento por documento")
+
+
+def _extraer(request: Request, p: Credencial, fn: Callable[[SesionSII, str, str], dict]) -> dict:
     rut, dv = separar_rut(p.rut or p.rut_login)
     resultado, reusada = gestor.ejecutar(p.rut_login, p.clave.get_secret_value(),
                                          lambda s: fn(s, rut, dv))
@@ -73,3 +78,37 @@ def honorarios_terceros(p: PedidoPeriodo, request: Request):
     """BTE de terceros que EMITIÓ el contribuyente en el período (gasto, con retención a pagar).
     El SII solo las entrega para el RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: bte.emitidas(s, rut, dv, p.periodo))
+
+
+@router.post("/f29/propuesta")
+def f29_propuesta(p: PedidoPeriodo, request: Request):
+    """Códigos que el SII propone para el F29 del período, con su valor."""
+    return _extraer(request, p, lambda s, rut, dv: f29.propuesta(s, rut, dv, p.periodo))
+
+
+@router.post("/rcv/detalle")
+def rcv_detalle(p: PedidoDetalle, request: Request):
+    """Compras o ventas del período documento por documento, con el desglose de otros impuestos.
+    Las boletas no tienen detalle (ver /ventas-diarias). Si hay demasiados documentos el SII
+    exige descarga diferida (error sii_consulta_diferida)."""
+    operacion = "COMPRA" if p.operacion == "compras" else "VENTA"
+    return _extraer(request, p, lambda s, rut, dv: rcv.detalle(s, rut, dv, p.periodo, operacion))
+
+
+@router.post("/ventas-diarias")
+def ventas_diarias_(p: PedidoPeriodo, request: Request):
+    """Boletas y comprobantes de pago electrónico del período, día por día."""
+    return _extraer(request, p, lambda s, rut, dv: ventas_diarias.boletas(s, rut, dv, p.periodo))
+
+
+@router.post("/giros/multas")
+def giros_multas(p: Credencial, request: Request):
+    """Giros de multas vigentes (cuenta corriente). Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: giros.multas(s, rut, dv))
+
+
+@router.post("/contribuyente/perfil")
+def contribuyente_perfil(p: Credencial, request: Request):
+    """Ficha del contribuyente según Mi SII: datos, domicilios, actividades, régimen y atributos,
+    representantes, socios y documentos autorizados. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: perfil.perfil(s, rut, dv))

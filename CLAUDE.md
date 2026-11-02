@@ -34,13 +34,19 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas |
 | POST | `/v1/sii/honorarios/recibidas` | BHE recibidas del mes (contraparte = emisor) + totales sin anuladas |
 | POST | `/v1/sii/honorarios/terceros` | BTE de terceros emitidas en el mes (prestador + retención) + totales sin anuladas; solo RUT de login |
+| POST | `/v1/sii/f29/propuesta` | Códigos que el SII propone para el F29 `[{codigo, valor}]` + `tipo_propuesta` |
+| POST | `/v1/sii/rcv/detalle` | `+operacion: compras\|ventas` → documento por documento con `otros_impuestos`; `solo_resumen` = tipos sin detalle (boletas); totales netos |
+| POST | `/v1/sii/ventas-diarias` | Boletas (35/38/39/41) y comprobantes de pago (48) por día, por tipo y del mes |
+| POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
+| POST | `/v1/sii/contribuyente/perfil` | Ficha Mi SII (sin período): datos, domicilios, actividades con código, régimen/atributos, representantes, socios (%), documentos autorizados; solo RUT de login |
 
-Todas reciben el mismo cuerpo `{rut_login, clave, rut?, periodo}`. La sesión del SII la
+Cuerpo: `{rut_login, clave, rut?, periodo}` (giros y perfil sin `periodo`). La sesión del SII la
 administra `services/sii/gestor.py` (ver "Operación").
 
 Errores del SII (`{"error": código, "mensaje"}`): `sii_login_rechazado` 422 ·
 `sii_sin_autorizacion` 403 · `sii_no_disponible` 502 · `sii_freno_login` 423 (no se
-intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After`. Pedido mal formado: 422
+intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After` · `sii_consulta_diferida` 422 (el SII exige descarga diferida
+del detalle RCV por volumen). Pedido mal formado: 422
 `pedido_invalido` (sin repetir lo recibido: ahí viene la clave).
 
 ## Estructura
@@ -50,7 +56,7 @@ intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After`. Pedido m
   errores), `routes/v1.py`, `routes/sii.py`.
 - `services/sii/` — extractores puros (reciben una sesión y devuelven un dict; no guardan
   nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`, `f29.py`,
-  `honorarios.py`, `bte.py`. Las pruebas
+  `honorarios.py`, `bte.py`, `ventas_diarias.py`, `giros.py`, `perfil.py`. Las pruebas
   reemplazan `sesion.TRANSPORTE` por un SII simulado: nunca se llama al SII real en tests.
 - `migrations/` — SQL numerado, se aplica en cada deploy.
 - `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
@@ -69,7 +75,8 @@ intenta para no bloquear la clave) · `limite_sii` 429 + `Retry-After`. Pedido m
   2 rechazos de un RUT en 1 h → pausa 1 h. El SII bloquea claves por intentos fallidos.
 - **Cupo**: 10 logins/minuto global; pausa mínima 0,25 s entre peticiones al SII.
 - **Vigía** (`scripts/vigia.py`, timer :03/:33): sondas sin claves (formulario de login,
-  APIs responden 401, páginas de loa redirigen a login, zeus BTE avisa "no autenticado") + tráfico 24 h (≥3 fallas y ≥50%
+  APIs www4/www2 responden 401, páginas de loa redirigen a login, zeus BTE avisa "no autenticado",
+  ficha Mi SII responde codigoResp -2; 10 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
   por errores del SII, no del cliente). Avisa por Telegram al fallar (repite cada 6 h) y
   al recuperarse. Solo un entorno avisa: instalar prod apaga el vigía de test.
   Telegram: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `/etc/provea/api*.env`;
@@ -113,3 +120,19 @@ vecinos 8030/8031 · **api 8040/8041**.
   (desde 1). **No recibe RUT**: entrega las del RUT de login (encabezado "RUT: …"); otro RUT
   → 403. zeus corta ~1 de cada 5 conexiones (medido desde el VPS) → 4 intentos;
   sin los parámetros del informe responde 500 (la sonda del vigía los lleva).
+- F29 propuesta (`getDeclaracionConCondicionesYTipoPropuesta`): `mes`/`anno` como STRING ("09");
+  con números responde OK pero sin códigos. Errores como el estado F29.
+- Ventas diarias (`complementoscvui/.../obtieneListaBoletasMes`): una llamada por tipo
+  (35/38/39/41/48), montos como string; sin permiso = `metaData.errors` "no esta autorizado".
+  Cuadra con el resumen RCV de ventas (Ricopán oct-2026: 3001 docs, $13.800.940).
+- RCV detalle (`getDetalleCompra/Venta`, `getOtrosImpuestos` por documento con
+  `totalDtoiMontoImp`): `tokenRecaptcha` constante "t-o-k-e-n-web". Código 99 = sin permiso
+  **o** "debe ser de forma diferida" (por volumen) → se distingue por el mensaje.
+- Giros de multas (www2 `pagogiro-ms/api/listar-ctacte`, GET): sin RUT (el de login);
+  `{contribuyente, listCuentaCorriente}`. Aún sin caso real con multas: se devuelve cada giro
+  también tal cual (`sii`).
+- Perfil: portada `misiir.sii.cl/cgi_misii/siihome.cgi` trae `DatosCntrNow = {...}` (página
+  ISO-8859-1 con JSON en **UTF-8**): contribuyente, direcciones, atributos (régimen 14TT…).
+  POST `CViewCarta.cgi` `opc=112` → `actEcos`, `representantes`, `socios`, `timbrajes`; listas
+  vacías = fila con `codigoError "1"`. Solo el RUT de login. Otras opciones del JS de Mi SII
+  (`client001.cgi` OPT=N, `CViewCarta.cgi` opc=19/20/21/31…) quedan por explorar.

@@ -15,11 +15,13 @@ class SIIFalso:
     """Imita las respuestas del SII. `clave_ok` decide si el login entrega sesión."""
 
     def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False, f29="vigente", n_bhe=3,
-                 bte=(), bte_paginas=1, zeus_cortes=0):
+                 bte=(), bte_paginas=1, zeus_cortes=0, rcv_diferida=False, multas=()):
         self.clave_ok, self.cod_rcv, self.falla_red, self.f29 = clave_ok, cod_rcv, falla_red, f29
         self.n_bhe = n_bhe
         self.bte, self.bte_paginas, self.zeus_cortes = list(bte), bte_paginas, zeus_cortes
         self.pedidos_bte = []
+        self.rcv_diferida, self.multas = rcv_diferida, list(multas)
+        self.pedidos = []                  # (ruta, cuerpo) de las APIs JSON nuevas
         self.pedidos_bhe = []
         self.pedidos_rcv = []
         self.pedidos_f29 = []
@@ -48,8 +50,12 @@ class SIIFalso:
                 not in self.validas:
             # Sesión desconocida, como el SII real: las APIs JSON (www4) responden 401;
             # las páginas de loa redirigen a su propio /AUT2000/.
-            if req.url.host == "www4.sii.cl":
+            if req.url.host in ("www4.sii.cl", "www2.sii.cl"):
                 return httpx.Response(401, text="<html>HTTP Status 401</html>")
+            if req.url.host == "misiir.sii.cl":       # portada sin datos; la ficha con -2
+                if req.url.path.endswith("CViewCarta.cgi"):
+                    return httpx.Response(200, json={"codigoResp": -2, "glosaRespuesta": "Error: Autenticacion"})
+                return httpx.Response(200, text="<html>redirigiendo al login</html>")
             if req.url.host == "zeus.sii.cl":         # zeus no redirige: avisa en la página
                 return httpx.Response(200, content="<html>Usted no se encuentra autenticado</html>"
                                       .encode("iso-8859-1"))
@@ -70,6 +76,83 @@ class SIIFalso:
             return httpx.Response(200, json={"respEstado": {"codRespuesta": self.cod_rcv,
                                                             "msgeRespuesta": "msg"},
                                              "data": datos})
+        if req.url.path.endswith("getDeclaracionConCondicionesYTipoPropuesta"):
+            cuerpo = json.loads(req.content)
+            self.pedidos.append(("f29_propuesta", cuerpo))
+            if cuerpo["data"]["rutContribuyente"] != "16458204":
+                return httpx.Response(200, json={"data": None, "metaData": {"errors": [
+                    {"id": "0", "descripcion": "Consulta RUT[15792098] no esta autorizado"}]}})
+            # Trampa real: con mes/año numéricos responde OK pero sin códigos.
+            texto = isinstance(cuerpo["data"]["mes"], str) and len(cuerpo["data"]["mes"]) == 2
+            codigos = [{"codigo": "111", "valor": "185627"}, {"codigo": "110", "valor": "117"},
+                       {"codigo": "x", "valor": "1"}] if texto else None
+            return httpx.Response(200, json={"data": {"tipopropuesta": 40, "listCodPropuestos": codigos},
+                                             "metaData": {"errors": None}})
+        if req.url.path.endswith("obtieneListaBoletasMes"):
+            cuerpo = json.loads(req.content)
+            self.pedidos.append(("ventas_diarias", cuerpo))
+            if cuerpo["data"]["rut"] != "16458204":
+                return httpx.Response(200, json={"data": None, "metaData": {"errors": [
+                    {"id": None, "descripcion": "Usuario 16458204 no esta autorizado para el rut 15792098-3"}]}})
+            dias = {"39": [{"dia": 1, "totalDocumentos": "1", "montoNeto": "2731", "montoIva": "519",
+                            "montoExento": "0", "iva3ros": "0", "opExentas": "0", "montoTotal": "3250"},
+                           {"dia": 2, "totalDocumentos": "2", "montoNeto": "100", "montoIva": "19",
+                            "montoExento": "0", "iva3ros": "0", "opExentas": "0", "montoTotal": "119"}],
+                    "48": [{"dia": 1, "totalDocumentos": "82", "montoNeto": "323261", "montoIva": "61420",
+                            "montoExento": "0", "iva3ros": "0", "opExentas": "0", "montoTotal": "384680"}]}
+            return httpx.Response(200, json={"data": {"resultado": "OK",
+                                                      "boletas": dias.get(cuerpo["data"]["tipoDocumento"], [])},
+                                             "metaData": {"errors": None}})
+        if req.url.path.endswith(("getDetalleCompra", "getDetalleVenta", "getOtrosImpuestos")):
+            cuerpo = json.loads(req.content)
+            metodo = req.url.path.rsplit("/", 1)[-1]
+            self.pedidos.append((metodo, cuerpo))
+            if metodo == "getOtrosImpuestos":
+                return httpx.Response(200, json={"respEstado": {"codRespuesta": 0}, "data": [
+                    {"detCodigo": None, "dtoiOtimCod": 19, "dtoiTasaImp": "12", "dtoiMntImp": 6408}]})
+            if self.rcv_diferida:
+                return httpx.Response(200, json={"respEstado": {"codRespuesta": 99, "msgeRespuesta":
+                    "No es posible realizar esta consulta, no hay documentos o debe ser de forma diferida"},
+                    "data": None})
+            tipo = int(cuerpo["data"]["codTipoDoc"])
+            doc = {"detCodigo": 111 + tipo, "detTipoDoc": tipo, "detNroDoc": 1000 + tipo, "detRutDoc": 99554560,
+                   "detDvDoc": "8", "detRznSoc": "COMERCIAL CCU S.A.", "detFchDoc": "31/10/2026",
+                   "detFecRecepcion": "30/10/2026 22:00:23", "detMntNeto": 500 if tipo == 33 else 100,
+                   "detMntIVA": 95 if tipo == 33 else 19, "detMntTotal": 595 if tipo == 33 else 119,
+                   "totalDtoiMontoImp": 6408 if tipo == 33 else 0, "descTipoTransaccion": "Del Giro"}
+            return httpx.Response(200, json={"respEstado": {"codRespuesta": 0}, "data": [doc]})
+        if req.url.host == "www2.sii.cl" and req.url.path.endswith("listar-ctacte"):
+            return httpx.Response(200, json={"contribuyente": {"rut": 16458204, "dv": "3", "nombre": "FERNANDO"},
+                                             "listCuentaCorriente": self.multas})
+        if req.url.host == "misiir.sii.cl":
+            if req.url.path.endswith("siihome.cgi"):
+                datos = {"codigoError": 0, "contribuyente": {
+                    "rut": "16458204", "dv": "3", "nombres": "FERNANDO MIGUEL", "apellidoPaterno": "RAMÍREZ",
+                    "apellidoMaterno": "SOTO", "razonSocial": None, "personaEmpresa": "PERSONA",
+                    "fechaInicioActividades": "2013-09-23 00:00:00.0", "glosaActividad": "ALMACEN",
+                    "segmentoCodigo": "SGPM", "segmentoDescripcion": "PEQUENA EMPRESA", "capitalEnterado": "300"},
+                    "direcciones": [{"codigoError": "0", "calle": "EL PERAL LT B 2", "comunaDescripcion": "EL TABO",
+                                     "regionDescripcion": "REGION DE VALPARAISO     "}],
+                    "atributos": [{"atrCodigo": "PCOV", "descAtrCodigo": "POSTERGACION PAGO IVA", "valor": "12",
+                                   "fechaInicio": "30-03-2020", "fechaTermino": None},
+                                  {"atrCodigo": "14TT", "descAtrCodigo": "REGIMEN PRO PYME TRANSPARENTE (14D N°8)",
+                                   "valor": "CARGA", "fechaInicio": "01-01-2020", "fechaTermino": None}]}
+                # Como el real: la página se declara latin-1 pero el JSON va en UTF-8.
+                html = ("<html><meta charset=ISO-8859-1><script>var DatosCntrNow = "
+                        + json.dumps(datos, ensure_ascii=False) + ";\nvar x = 1;</script></html>")
+                return httpx.Response(200, content=html.encode("utf-8"))
+            return httpx.Response(200, json={"codigoError": "0", "actEcos": [
+                {"codigoError": "0", "codigo": "472101", "descripcion": "VENTA AL POR MENOR",
+                 "categoriaTributaria": "1", "afectoIva": "S", "fechaInicio": "23-09-2013"},
+                {"codigoError": "0", "codigo": "702000", "descripcion": "CONSULTORIA",
+                 "categoriaTributaria": "2", "afectoIva": "N", "fechaInicio": "16-10-2025"}],
+                "representantes": [{"codigoError": "1", "descripcionError": "no posee representantes"}],
+                "socios": [{"codigoError": "0", "rut": "8366217", "dv": "4", "nombres": "ALVARO",
+                            "apellidoPaterno": "ALIAGA", "apellidoMaterno": None, "vigente": "S",
+                            "fechaIncorporacion": "2025-08-12 00:00:00.0", "aporteEnterado": "50",
+                            "participacionCapital": "5", "participacionUtilidades": "5"}],
+                "timbrajes": [{"codigoError": "0", "codigo": "39", "descripcion": "BOLETA ELECTRONICA",
+                               "numeroInicial": "44005", "numeroFinal": "64004", "fechaLegalizacion": "26-08-2025"}]})
         if req.url.path.endswith("getDeclaracionConEstados"):
             self.pedidos_f29.append(json.loads(req.content))
             if self.f29 == "no_autorizado":       # forma real observada en el SII
@@ -391,3 +474,126 @@ def test_bte_renueva_sesion_vencida(cliente, token, sii):
     falso.expirar()                       # zeus responde 200 "no se encuentra autenticado"
     r = _pedir_bte(cliente, token)
     assert r.status_code == 200 and falso.logins == 2
+
+
+# ── F29 propuesta ────────────────────────────────────────────────────
+def _post(cliente, token, ruta, **extra):
+    cuerpo = {"rut_login": "16.458.204-3", "clave": CLAVE, **extra}
+    return cliente.post(ruta, json=cuerpo, headers={"Authorization": f"Bearer {token}"})
+
+
+def test_f29_propuesta_manda_mes_como_texto(cliente, token, sii):
+    falso = sii()
+    js = _post(cliente, token, "/v1/sii/f29/propuesta", periodo="202609").json()
+    assert js["hay_propuesta"] is True and js["tipo_propuesta"] == 40
+    assert js["codigos"] == [{"codigo": 110, "valor": 117}, {"codigo": 111, "valor": 185627}]
+    datos = falso.pedidos[0][1]["data"]
+    assert datos["mes"] == "09" and datos["anno"] == "2026"
+
+
+def test_f29_propuesta_otro_rut_sin_permiso(cliente, token, sii):
+    sii()
+    r = _post(cliente, token, "/v1/sii/f29/propuesta", periodo="202609", rut="15792098")
+    assert r.status_code == 403 and r.json()["error"] == "sii_sin_autorizacion"
+
+
+# ── Ventas diarias ───────────────────────────────────────────────────
+def test_ventas_diarias(cliente, token, sii):
+    falso = sii()
+    js = _post(cliente, token, "/v1/sii/ventas-diarias", periodo="202610").json()
+    assert [t["tipo_doc"] for t in js["tipos"]] == [39, 48]            # solo los con movimiento
+    b39 = js["tipos"][0]
+    assert b39["dias"][0] == {"dia": 1, "fecha": "2026-10-01", "documentos": 1, "exento": 0, "neto": 2731,
+                              "iva": 519, "iva_terceros": 0, "op_exentas": 0, "total": 3250}
+    assert b39["totales"]["total"] == 3369 and b39["totales"]["documentos"] == 3
+    assert js["totales"]["total"] == 3369 + 384680 and js["totales"]["documentos"] == 85
+    assert sorted(c["data"]["tipoDocumento"] for _, c in falso.pedidos) == ["35", "38", "39", "41", "48"]
+
+
+def test_ventas_diarias_otro_rut(cliente, token, sii):
+    sii()
+    r = _post(cliente, token, "/v1/sii/ventas-diarias", periodo="202610", rut="15792098")
+    assert r.status_code == 403
+
+
+# ── RCV detalle ──────────────────────────────────────────────────────
+def test_rcv_detalle_compras(cliente, token, sii):
+    falso = sii()
+    js = _post(cliente, token, "/v1/sii/rcv/detalle", periodo="202610", operacion="compras").json()
+    tipos = [d["tipo_doc"] for d in js["documentos"]]
+    assert tipos == [33, 61]
+    fac = js["documentos"][0]
+    assert fac["contraparte_rut"] == "99554560-8" and fac["fecha"] == "2026-10-31"
+    assert fac["fecha_recepcion"] == "2026-10-30T22:00:23"
+    assert fac["otros_impuestos"] == [{"codigo": 19, "tasa": "12", "monto": 6408}]
+    assert js["documentos"][1]["signo"] == -1 and js["documentos"][1]["otros_impuestos"] == []
+    assert js["totales"] == {"documentos": 2, "exento": 0, "neto": 400, "iva": 76,
+                             "otros_impuestos_total": 6408, "total": 476}
+    metodos = [m for m, _ in falso.pedidos]
+    assert metodos.count("getOtrosImpuestos") == 1                       # solo el doc que los tiene
+
+
+def test_rcv_detalle_diferida(cliente, token, sii):
+    sii(rcv_diferida=True)
+    r = _post(cliente, token, "/v1/sii/rcv/detalle", periodo="202610", operacion="ventas")
+    assert r.status_code == 422 and r.json()["error"] == "sii_consulta_diferida"
+
+
+def test_rcv_detalle_operacion_invalida(cliente, token, sii):
+    sii()
+    r = _post(cliente, token, "/v1/sii/rcv/detalle", periodo="202610", operacion="todo")
+    assert r.status_code == 422 and r.json()["error"] == "pedido_invalido"
+
+
+# ── Giros de multas ──────────────────────────────────────────────────
+def test_giros_multas(cliente, token, sii):
+    sii(multas=[{"folioGiro": 123, "formulario": "21", "fechaEmision": "2026-05-01",
+                 "fechaVencimiento": "2026-06-01", "totalPagar": "45.000"}])
+    js = _post(cliente, token, "/v1/sii/giros/multas").json()
+    g = js["giros"][0]
+    assert g["folio"] == "123" and g["saldo"] == 45000 and g["fecha_vencimiento"] == "2026-06-01"
+    assert g["sii"]["folioGiro"] == 123 and js["total_saldo"] == 45000
+
+
+def test_giros_multas_solo_rut_de_login(cliente, token, sii):
+    sii()
+    r = _post(cliente, token, "/v1/sii/giros/multas", rut="15792098")
+    assert r.status_code == 403
+
+
+def test_giros_sesion_vencida_se_renueva(cliente, token, sii):
+    falso = sii()
+    assert _post(cliente, token, "/v1/sii/giros/multas").status_code == 200
+    falso.expirar()                                                       # www2 responde 401
+    assert _post(cliente, token, "/v1/sii/giros/multas").status_code == 200 and falso.logins == 2
+
+
+# ── Perfil del contribuyente ─────────────────────────────────────────
+def test_perfil(cliente, token, sii):
+    sii()
+    js = _post(cliente, token, "/v1/sii/contribuyente/perfil").json()
+    assert js["nombre"] == "FERNANDO MIGUEL RAMÍREZ SOTO"                # UTF-8 bien leído
+    assert js["fecha_inicio_actividades"] == "2013-09-23" and js["capital_enterado"] == 300
+    assert js["regimen"] == {"codigo": "14TT", "descripcion": "REGIMEN PRO PYME TRANSPARENTE (14D N°8)",
+                             "desde": "2020-01-01"}
+    assert js["categoria_tributaria"] == "primera_y_segunda"
+    assert js["direcciones"][0]["region"] == "REGION DE VALPARAISO"
+    assert js["actividades"][0] == {"codigo": "472101", "descripcion": "VENTA AL POR MENOR", "categoria": 1,
+                                    "afecta_iva": True, "desde": "2013-09-23"}
+    assert js["representantes"] == []                                     # fila de relleno descartada
+    assert js["socios"][0]["rut"] == "8366217-4" and js["socios"][0]["participacion_capital"] == 5
+    assert js["socios"][0]["nombre"] == "ALVARO ALIAGA" and js["socios"][0]["vigente"] is True
+    assert js["documentos_autorizados"][0]["folio_hasta"] == 64004
+
+
+def test_perfil_solo_rut_de_login(cliente, token, sii):
+    sii()
+    r = _post(cliente, token, "/v1/sii/contribuyente/perfil", rut="15792098")
+    assert r.status_code == 403
+
+
+def test_perfil_sesion_vencida_se_renueva(cliente, token, sii):
+    falso = sii()
+    assert _post(cliente, token, "/v1/sii/contribuyente/perfil").status_code == 200
+    falso.expirar()                                                       # portada sin DatosCntrNow
+    assert _post(cliente, token, "/v1/sii/contribuyente/perfil").status_code == 200 and falso.logins == 2

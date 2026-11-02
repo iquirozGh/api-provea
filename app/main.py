@@ -9,8 +9,8 @@ from app import config
 from app.database import conectar
 from app.routes import sii, v1
 from app.security import TokenInvalido
-from services.sii.sesion import (ErrorSII, FrenoLogin, LimiteSII, LoginRechazado, SIINoDisponible,
-                                 SinAutorizacion)
+from services.sii.sesion import (ConsultaDiferida, ErrorSII, FrenoLogin, LimiteSII, LoginRechazado,
+                                 SIINoDisponible, SinAutorizacion)
 
 # Swagger (/docs) queda disponible, pero fuera de dev solo se alcanza desde el VPS
 # (túnel SSH): el filtro de abajo lo esconde de internet.
@@ -37,7 +37,7 @@ async def _validacion(request: Request, exc: RequestValidationError):
 
 
 _HTTP_POR_ERROR_SII = {LoginRechazado: 422, SinAutorizacion: 403, SIINoDisponible: 502,
-                       FrenoLogin: 423, LimiteSII: 429}
+                       FrenoLogin: 423, LimiteSII: 429, ConsultaDiferida: 422}
 
 
 @app.exception_handler(ErrorSII)
