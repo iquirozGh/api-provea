@@ -146,15 +146,16 @@ def contribuyente_perfil(p: Credencial, request: Request):
 
 
 
-# ── Emisión de boletas de honorarios (usuario autorizado) ────────────
+# ── Emisión de boletas de honorarios (usuario autorizado o boleta normal a nombre propio) ────────────
 class ItemBHE(BaseModel):
     descripcion: str = Field(min_length=1, max_length=100)
     valor: int = Field(gt=0, le=99_999_999, description="Valor bruto del ítem")
 
 
 class PedidoBHE(BaseModel):
-    rut_login: str = Field(description="Usuario autorizado para emitir")
+    rut_login: str = Field(description="Quien entra al SII: usuario autorizado (autorizado) o el propio emisor (normal)")
     clave: SecretStr
+    modalidad: Literal["autorizado", "normal"] = Field("autorizado", description="autorizado = a nombre del autorizador · normal = a nombre propio")
     rut_receptor: str
     nombre_receptor: str = Field(max_length=100)
     domicilio: str = Field(min_length=1, max_length=200)
@@ -175,7 +176,7 @@ class PedidoEmitirBHE(PedidoBHE):
 
 
 def _datos_bhe(p: PedidoBHE) -> dict:
-    return {"rut_receptor": p.rut_receptor, "nombre_receptor": p.nombre_receptor, "domicilio": p.domicilio, "comuna": p.comuna,
+    return {"modalidad": p.modalidad, "rut_receptor": p.rut_receptor, "nombre_receptor": p.nombre_receptor, "domicilio": p.domicilio, "comuna": p.comuna,
             "tipo_retencion": p.tipo_retencion, "items": [i.model_dump() for i in p.items]}
 
 

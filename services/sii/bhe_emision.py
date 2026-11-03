@@ -1,10 +1,13 @@
-"""Emisión de boletas de honorarios electrónicas (BHE) por un usuario autorizado, sin navegador.
+"""Emisión de boletas de honorarios electrónicas (BHE) sin navegador, en dos modalidades del SII:
 
-Flujo del SII (loa.sii.cl/cgi_IMT), igual que el formulario web:
-  1. GET  TMBEUS_ValidaAutoriz.cgi?modo=1           → datos de quien emite (xml_values)
-  2. POST TMBEUS_PresentaDatosBoleta.cgi             → tipo de retención (+ campos ocultos que agrega su JS)
-  3. POST TMBEUS_ConfirmaTimbrajeUsu.cgi             → BORRADOR (no emite nada)
-  4. POST TMBEUS_BoletaHonorariosElectronica.cgi     → EMITE la boleta (folio en xml_values['nombre_archivo'])
+  autorizado (TMBEUS): un usuario autorizado emite a nombre de otro contribuyente (el autorizador).
+  normal     (TMBECN): el contribuyente emite a su propio nombre.
+
+Flujo (loa.sii.cl/cgi_IMT), igual que el formulario web; mismos pasos en ambas modalidades:
+  1. GET  inicio                                     → datos de quien emite (xml_values)
+  2. POST *_PresentaDatosBoleta.cgi                  → tipo de retención (+ campos ocultos que agrega su JS)
+  3. POST borrador                                   → BORRADOR (no emite nada)
+  4. POST *_BoletaHonorariosElectronica.cgi          → EMITE la boleta (folio en xml_values['nombre_archivo'])
 
 `borrador` llega hasta el paso 3. `emitir` hace los cuatro, pero antes de enviar el 4 comprueba que el
 borrador del SII coincide con lo esperado (receptor y monto bruto). Después del paso 4 nunca se reintenta:
@@ -21,6 +24,12 @@ MAX_ITEMS = 14
 MAX_VALOR = 99_999_999
 _DIRECCION_OK = re.compile(r"[^0-9A-Za-zÁÉÍÓÚáéíóúÑñÜü .,\-/]+")      # el SII rechaza #, °, & …
 _comunas: list[tuple[str, str, str]] | None = None                   # [(region, codigo, nombre)] del propio SII
+MODALIDADES = {
+    "autorizado": {"inicio": "TMBEUS_ValidaAutoriz.cgi?modo=1", "datos": "TMBEUS_PresentaDatosBoleta.cgi",
+                   "borrador": "TMBEUS_ConfirmaTimbrajeUsu.cgi", "emitir": "TMBEUS_BoletaHonorariosElectronica.cgi"},
+    "normal": {"inicio": "TMBECN_ValidaTimbrajeContrib.cgi?modo=1", "datos": "TMBECN_PresentaDatosBoleta.cgi",
+               "borrador": "TMBECN_ConfirmaTimbrajeContrib.cgi", "emitir": "TMBECN_BoletaHonorariosElectronica.cgi"},
+}
 
 
 class DatosInvalidos(ErrorSII):
@@ -41,9 +50,13 @@ def _plano(t: str) -> str:
 
 
 def _asignaciones(html: str, arreglo: str) -> dict[str, str]:
-    """arreglo['clave'] = "v" | uppercase("v") | formatMiles("v",…): como lo deja el JS del SII (uppercase → MAYÚSCULAS)."""
+    """arreglo['clave'] = "v" | uppercase("v") | formatMiles("v",…): como lo deja el JS del SII (uppercase → MAYÚSCULAS).
+    Vale la primera asignación: las siguientes suelen estar dentro de un if (p. ej. sociedad de profesionales)."""
     patron = arreglo + r"\['(\w+)'\]\s*=\s*(uppercase\(|formatMiles\()?\"([^\"]*)\""
-    return {k: (v.upper() if f == "uppercase(" else v) for k, f, v in re.findall(patron, html)}
+    valores: dict[str, str] = {}
+    for k, f, v in re.findall(patron, html):
+        valores.setdefault(k, v.upper() if f == "uppercase(" else v)
+    return valores
 
 
 def _xml(html: str) -> dict[str, str]:
@@ -76,7 +89,13 @@ def comuna(s: SesionSII, nombre: str) -> tuple[str, str, str]:
     raise DatosInvalidos(f"La comuna «{nombre}» no está en la lista del SII.")
 
 
+def _cgi(datos: dict, paso: str) -> str:
+    return BASE + MODALIDADES[datos.get("modalidad") or "autorizado"][paso]
+
+
 def _validar(datos: dict) -> None:
+    if (datos.get("modalidad") or "autorizado") not in MODALIDADES:
+        raise DatosInvalidos("Modalidad de emisión desconocida.")
     items = datos.get("items") or []
     if not 1 <= len(items) <= MAX_ITEMS:
         raise DatosInvalidos(f"La boleta lleva entre 1 y {MAX_ITEMS} ítems.")
@@ -92,17 +111,18 @@ def _validar(datos: dict) -> None:
 def _hasta_borrador(s: SesionSII, datos: dict) -> str:
     """Pasos 1 a 3. Devuelve el HTML del borrador del SII."""
     _validar(datos)
-    p1 = _html(s.client.get(BASE + "TMBEUS_ValidaAutoriz.cgi?modo=1"))
+    p1 = _html(s.client.get(_cgi(datos, "inicio")))
     x1 = _xml(p1)
-    if "rut_autentificado" not in x1:
+    if not x1.get("rut_autentificado"):
         if "manejaAutenticacion" in p1 and "xml_values" not in p1:
             raise SesionExpirada("La sesión del SII venció.")
         raise ErrorSII(_error_sii(p1) or "El SII no mostró el formulario de emisión (¿usuario sin autorización para emitir?).")
     retencion = "RETRECEPTOR" if int(datos.get("tipo_retencion", 1)) == 1 else "RETCONTRIBUYENTE"
-    p2 = _html(s.client.post(BASE + "TMBEUS_PresentaDatosBoleta.cgi", data={
-        "rut_arrastre": x1["rut_autentificado"], "dv_arrastre": x1["dv_autentificado"],
-        "rut_autorizador": x1["rut_autorizador"], "dv_autorizador": x1["dv_autorizador"],
-        "sin_destinatario": "NO", "OptTipoRetencion": retencion}))
+    paso2 = {"rut_arrastre": x1["rut_autentificado"], "dv_arrastre": x1["dv_autentificado"],
+             "sin_destinatario": "NO", "OptTipoRetencion": retencion}
+    if x1.get("rut_autorizador"):                                    # solo en la modalidad autorizado
+        paso2 |= {"rut_autorizador": x1["rut_autorizador"], "dv_autorizador": x1["dv_autorizador"]}
+    p2 = _html(s.client.post(_cgi(datos, "datos"), data=paso2))
     if "desc_prestacion_1" not in p2:
         raise ErrorSII(_error_sii(p2) or "El SII no mostró el formulario de datos de la boleta.")
     x2 = _xml(p2)
@@ -121,11 +141,18 @@ def _hasta_borrador(s: SesionSII, datos: dict) -> str:
         "txt_domicilio_destinatario": re.sub(r"\s+", " ", _DIRECCION_OK.sub(" ", datos["domicilio"])).strip()[:100],
         "cod_region": region, "cbo_comuna": cod_comuna, "txt_comuna_destinatario": nombre_comuna,
     }
+    if "cbo_domicilio" in p2:                                       # modalidad normal: domicilio del propio emisor
+        direcciones = _asignaciones(p2, "arr_direcciones")
+        if not direcciones.get("iddir1"):
+            raise ErrorSII("El SII no tiene un domicilio registrado para el emisor.")
+        form |= {"cbo_domicilio": direcciones["iddir1"], "txt_telefono": direcciones.get("fono1", ""), "txt_fax": direcciones.get("fax1", "")}
+        if "rdb_glosa" in p2:
+            form |= {"rdb_glosa": "no", "hdn_muestra_glosa": "no"}
     for i in range(1, max(4, len(items)) + 1):
         it = items[i - 1] if i <= len(items) else None
         form[f"desc_prestacion_{i}"] = it["descripcion"].strip()[:100] if it else ""
         form[f"valor_prestacion_{i}"] = str(int(it["valor"])) if it else ""
-    borrador = _html(s.client.post(BASE + "TMBEUS_ConfirmaTimbrajeUsu.cgi", data=form))
+    borrador = _html(s.client.post(_cgi(datos, "borrador"), data=form))
     if "cmdconfirmar" not in borrador:
         raise ErrorSII(f"El SII rechazó los datos: {_error_sii(borrador) or 'sin detalle'}")
     return borrador
@@ -137,7 +164,8 @@ def _resumen(html: str) -> dict:
     filas = int((re.search(r"CantidadFilas\s*=\s*(\d+)", html) or [0, 0])[1])
     detalle = _asignaciones(html, "arr_detalle_boleta")
     return {
-        "emisor": {"rut": f"{x.get('rut_autorizador')}-{x.get('dv_autorizador')}",
+        "emisor": {"rut": (f"{x['rut_autorizador']}-{x.get('dv_autorizador')}" if x.get("rut_autorizador")
+                           else f"{x.get('rut_arrastre')}-{x.get('dv_arrastre')}"),
                    "nombre": " ".join(v for v in (x.get("nombres"), x.get("apellido_paterno"), x.get("apellido_materno")) if v),
                    "glosa": x.get("glosa_actividad")},
         "usuario": f"{x.get('rut_arrastre')}-{x.get('dv_arrastre')}",
@@ -150,7 +178,7 @@ def _resumen(html: str) -> dict:
         "items": [{"descripcion": detalle.get(f"desc_prestacion_{i}"), "valor": int(detalle.get(f"valor_prestacion_{i}") or 0)}
                   for i in range(1, filas + 1)],
         "bruto": numero("Monto_Boleta"), "retencion": numero("Monto_Retencion"), "liquido": numero("Monto_Liquido"),
-        "_x": x, "_filas": filas, "_detalle": detalle,
+        "_x": x, "_filas": filas, "_detalle": detalle, "_html": html,
     }
 
 
@@ -160,21 +188,22 @@ def borrador(s: SesionSII, datos: dict) -> dict:
 
 
 def _form_emision(r: dict) -> dict:
-    """Los campos que el botón «Emitir» reenvía desde el borrador (sus CampoOculto)."""
-    x = r["_x"]
-    pares = [("dia_actual", x.get("dia_actual")), ("mes_actual", x.get("mes_actual")), ("cantidad_filas_ingreso", str(r["_filas"])),
-             ("anio_actual", x.get("anio_actual")), ("id_direccion", x.get("id_domicilio")),
-             ("rut_autorizador", x.get("rut_autorizador")), ("dv_autorizador", x.get("dv_autorizador")),
-             ("rut_autentificado", x.get("rut_arrastre")), ("dv_autentificado", x.get("dv_arrastre")),
-             ("OptTipoRetencion", x.get("tipo_retencion")), ("CantidadFilas", str(r["_filas"])),
-             ("cbo_dia_boleta", x.get("dia")), ("cbo_mes_boleta", x.get("mes")), ("cbo_anio_boleta", x.get("ano")),
-             ("txt_rut_destinatario", x.get("rut_destinatario")), ("txt_dv_destinatario", x.get("dv_destinatario")),
-             ("txt_domicilio_destinatario", x.get("domicilio_destinatario")), ("txt_comuna_destinatario", x.get("comuna_destinatario")),
-             ("hdn_muestra_glosa", x.get("muestra_glosa")), ("hdn_glosa_actividad", x.get("glosa_actividad")),
-             ("sin_destinatario", x.get("sin_destinatario")), ("origen", "OCTAVO")]
+    """Los campos que el botón «Emitir» reenvía: los CampoOculto del propio borrador, en su orden (cada modalidad los suyos)."""
+    x, filas, pares = r["_x"], str(r["_filas"]), []
+    for nombre, expr in re.findall(r"""CampoOculto\(\s*["'](\w+)["']\s*,\s*([^)]+?)\s*\)""", r["_html"]):
+        if expr in ("CantidadFilas", "xml_values['CantidadFilas']"):
+            pares.append((nombre, filas))
+        elif m := re.fullmatch(r"xml_values\['(\w+)'\]", expr):
+            pares.append((nombre, x.get(m[1])))
+        elif m := re.fullmatch(r'"(\w+)"', expr):
+            pares.append((nombre, m[1]))
     for i in range(1, r["_filas"] + 1):
         pares += [(f"desc_prestacion_{i}", r["_detalle"].get(f"desc_prestacion_{i}")), (f"valor_prestacion_{i}", r["_detalle"].get(f"valor_prestacion_{i}"))]
-    return {k: v for k, v in pares if v not in (None, "")}             # CampoOculto no escribe los vacíos
+    form: dict[str, str] = {}
+    for k, v in pares:
+        if v not in (None, ""):                                      # CampoOculto no escribe los vacíos
+            form.setdefault(k, v)
+    return form
 
 
 def emitir(s: SesionSII, datos: dict, bruto_esperado: int) -> dict:
@@ -185,8 +214,7 @@ def emitir(s: SesionSII, datos: dict, bruto_esperado: int) -> dict:
         raise BorradorDistinto(f"El borrador del SII no coincide (receptor {r['receptor']['rut']}, bruto {r['bruto']}); no se emitió.")
     # ── Desde aquí no hay vuelta atrás: el envío emite la boleta. Nunca se reintenta. ──
     try:
-        resp = s.client.post(BASE + "TMBEUS_BoletaHonorariosElectronica.cgi", data=_form_emision(r),
-                             headers={"Referer": BASE + "TMBEUS_ConfirmaTimbrajeUsu.cgi"})
+        resp = s.client.post(_cgi(datos, "emitir"), data=_form_emision(r), headers={"Referer": _cgi(datos, "borrador")})
         html = _html(resp)
     except Exception as exc:  # noqa: BLE001 — cualquier falla aquí deja la emisión en duda
         raise ResultadoIncierto(f"Se envió la emisión pero no llegó respuesta ({type(exc).__name__}). Revisa en el SII si la boleta quedó emitida.") from None

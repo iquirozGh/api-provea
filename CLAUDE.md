@@ -42,6 +42,9 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/contribuyente/situacion` | Semáforo verde/amarillo/rojo + motivos: cumplimiento (opc 118), anotaciones vigentes (opc 28), situaciones (OPT 8), contribuciones con cuotas (opc 34); solo RUT de login |
 | POST | `/v1/sii/f29/anual` | `{anio}` → F29 del año (Mi SII OPT 10): folio, fecha, estado, plazo (día 20) y `dias_atraso`; `meses_sin_declaracion` entre inicio y término de giro, solo si tiene actividad de 1ª categoría |
 | POST | `/v1/sii/contribuyente/accesos` | `{pagina, por_pagina≤500}` → ingresos con la clave (fecha, origen SII/TGR/eBoleta, IP), más recientes primero |
+| POST | `/v1/sii/bhe/borrador` | Borrador REAL de una boleta de honorarios (NO emite): `modalidad` autorizado (TMBEUS, a nombre del autorizador) o normal (TMBECN, a nombre de quien entra) → emisor, receptor, ítems, bruto/retención/líquido |
+| POST | `/v1/sii/bhe/emitir` | EMITE (irreversible) solo si el borrador trae el receptor y `bruto_esperado`; exige `confirmo_emision: true`; nunca reintenta tras el envío final (falla → `bhe_resultado_incierto`). El formulario final se arma con los `CampoOculto` del propio borrador |
+| POST | `/v1/sii/bhe/pdf` | PDF de una boleta por `codigo_barras`, con la sesión del EMISOR |
 
 Cuerpo: `{rut_login, clave, rut?, periodo}` (giros y perfil sin `periodo`). La sesión del SII la
 administra `services/sii/gestor.py` (ver "Operación").
