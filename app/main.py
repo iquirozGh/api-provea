@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app import config
 from app.database import conectar
-from app.routes import sii, v1
+from app.routes import indicadores, sii, v1
 from app.security import TokenInvalido
 from services.sii.sesion import (ConsultaDiferida, ErrorSII, FrenoLogin, LimiteSII, LoginRechazado,
                                  SIINoDisponible, SinAutorizacion)
@@ -17,6 +17,7 @@ from services.sii.sesion import (ConsultaDiferida, ErrorSII, FrenoLogin, LimiteS
 app = FastAPI(title="api.provea.cl", version=config.VERSION, redoc_url=None)
 app.include_router(v1.router)
 app.include_router(sii.router)
+app.include_router(indicadores.router)
 
 
 @app.exception_handler(TokenInvalido)

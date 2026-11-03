@@ -48,4 +48,8 @@ SOLO_LOCAL = ENV != "dev"
 IPS_LOCALES = {"127.0.0.1", "::1"}
 RUTAS_PUBLICAS = {"/salud"}
 
+# Banco Central de Chile (SieteRestWS): fuente principal de indicadores. Opcional: sin ella se usa findic.cl.
+BCCH_USER = os.environ.get("BCCH_USER") or ""
+BCCH_PASS = os.environ.get("BCCH_PASS") or ""
+
 VERSION = "0.1.0"
