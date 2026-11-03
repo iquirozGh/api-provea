@@ -171,3 +171,15 @@ POST a `client001.cgi` — HTML:
 - NO sirven: `OPT=13&FORM=22…` (F22: "no se encontraron" incluso con F22 presentado) y
   `OPT=18` (DJ: error -4). F22 habría que buscarlo en otra app del SII.
 - GET a `client001.cgi?opc=N` devuelve un PDF de error: siempre POST.
+
+
+## Indicadores económicos (`/v1/indicadores`)
+
+`services/indicadores.py`: UF y dólar observado (diarios), UTM e IPC variación mensual (mensuales).
+Fuente principal **Banco Central** (SieteRestWS; series F073.UFF.PRE.Z.D, F073.TCO.PRE.Z.D, F073.UTR.PRE.Z.M,
+F074.IPC.VAR.Z.2023.C.M; responde en latin-1), credencial `BCCH_USER`/`BCCH_PASS` en `/etc/provea/api.test.env`
+(copiada del keyring `conta_ai_bcentral` del PC con autorización del usuario, nov-2026; falta en prod). Respaldo
+**findic.cl**. **mindicador.cl NO**: rechaza conexiones del VPS. Diario sin dato (fin de semana) → último hábil;
+fecha futura no publicada → último publicado con `exacto=false` (el BCCh publica la UF hasta el día 9 del mes
+siguiente). Caché `tb_indicador` (migración 003) solo de valores exactos. Rutas: `GET /v1/indicadores/{uf|dolar|utm|ipc}?fecha=`
+y `GET /v1/indicadores?fecha=` (los cuatro). Lo usa el portal para la UF de los cobros.
