@@ -208,8 +208,9 @@ def pdf(s: SesionSII, codigo_barras: str) -> bytes:
     """PDF de una boleta emitida, con la sesión del EMISOR (la usuaria autorizada no tiene acceso)."""
     if not re.fullmatch(r"[0-9A-Fa-f]{10,40}", codigo_barras or ""):
         raise DatosInvalidos("Código de barras inválido.")
-    # Sin Referer el SII responde «origen nulo»: se pide como lo hace el enlace del informe de boletas.
-    r = s.client.get(BASE + "TMBCOT_ConsultaBoletaPdf.cgi", params={"txt_codigobarras": codigo_barras},
+    # Mismos parámetros que el enlace del informe de boletas emitidas (sin «origen» el SII responde «origen nulo»).
+    r = s.client.get(BASE + "TMBCOT_ConsultaBoletaPdf.cgi",
+                     params={"txt_codigobarras": codigo_barras, "veroriginal": "si", "origen": "PROPIOS", "enviar": "si"},
                      headers={"Referer": BASE + "TMBCOC_InformeMensualBhe.cgi"})
     if r.content[:4] == b"%PDF":
         return r.content
