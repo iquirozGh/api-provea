@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
@@ -194,3 +195,16 @@ def bhe_emitir(p: PedidoEmitirBHE, request: Request):
                                          lambda s: bhe_emision.emitir(s, _datos_bhe(p), p.bruto_esperado))
     request.state.sesion_reusada = reusada
     return resultado
+
+
+
+class PedidoPdfBHE(Credencial):
+    codigo_barras: str = Field(min_length=10, max_length=40)
+
+
+@router.post("/bhe/pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}})
+def bhe_pdf(p: PedidoPdfBHE, request: Request):
+    """PDF de una boleta de honorarios emitida (con la clave del EMISOR). No se guarda: se entrega tal cual."""
+    contenido, reusada = gestor.ejecutar(p.rut_login, p.clave.get_secret_value(), lambda s: bhe_emision.pdf(s, p.codigo_barras))
+    request.state.sesion_reusada = reusada
+    return Response(contenido, media_type="application/pdf", headers={"Cache-Control": "no-store"})

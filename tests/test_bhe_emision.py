@@ -120,3 +120,18 @@ def test_rutas_exigen_token_y_confirmacion(cliente, token):
     r = cliente.post("/v1/sii/bhe/emitir", json=cuerpo | {"bruto_esperado": 1000}, headers=h)
     assert r.status_code == 422                                                   # falta confirmo_emision: true
     _ = ErrorSII
+
+
+
+def test_pdf_de_una_boleta(sii, monkeypatch):
+    class PDF:
+        def __call__(self, req):
+            if req.url.params.get("txt_codigobarras") == "16758048017934B75F61":
+                return httpx.Response(200, content=b"%PDF-1.4 ...")
+            return httpx.Response(200, content=b"No ha sido posible completar su solicitud. codigo : I099")
+    s = Sesion(PDF())
+    assert bhe_emision.pdf(s, "16758048017934B75F61").startswith(b"%PDF")
+    with pytest.raises(ErrorSII):
+        bhe_emision.pdf(s, "16758048017934B75F62")
+    with pytest.raises(bhe_emision.DatosInvalidos):
+        bhe_emision.pdf(s, "x'; drop")

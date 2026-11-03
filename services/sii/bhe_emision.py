@@ -202,3 +202,16 @@ def emitir(s: SesionSII, datos: dict, bruto_esperado: int) -> dict:
 
 
 
+
+
+def pdf(s: SesionSII, codigo_barras: str) -> bytes:
+    """PDF de una boleta emitida, con la sesión del EMISOR (la usuaria autorizada no tiene acceso)."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{10,40}", codigo_barras or ""):
+        raise DatosInvalidos("Código de barras inválido.")
+    r = s.client.get(BASE + "TMBCOT_ConsultaBoletaPdf.cgi", params={"txt_codigobarras": codigo_barras})
+    if r.content[:4] == b"%PDF":
+        return r.content
+    html = _html(r)
+    if "manejaAutenticacion" in html and "xml_values" not in html:
+        raise SesionExpirada("La sesión del SII venció.")
+    raise ErrorSII(f"El SII no entregó el PDF: {_error_sii(html) or 'sin detalle'}")
