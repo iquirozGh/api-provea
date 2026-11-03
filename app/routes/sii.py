@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bte, f29, giros, honorarios, perfil, rcv, situacion, ventas_diarias
+from services.sii import bhe_emision, bte, f29, giros, honorarios, perfil, rcv, situacion, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -142,3 +142,55 @@ def contribuyente_perfil(p: Credencial, request: Request):
     representantes, socios, documentos autorizados, participaciones en otras sociedades,
     historial (actividades terminadas, domicilios eliminados) y trámites. Solo RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: perfil.perfil(s, rut, dv))
+
+
+
+# ── Emisión de boletas de honorarios (usuario autorizado) ────────────
+class ItemBHE(BaseModel):
+    descripcion: str = Field(min_length=1, max_length=100)
+    valor: int = Field(gt=0, le=99_999_999, description="Valor bruto del ítem")
+
+
+class PedidoBHE(BaseModel):
+    rut_login: str = Field(description="Usuario autorizado para emitir")
+    clave: SecretStr
+    rut_receptor: str
+    nombre_receptor: str = Field(max_length=100)
+    domicilio: str = Field(min_length=1, max_length=200)
+    comuna: str = Field(min_length=2, max_length=60)
+    tipo_retencion: Literal[1, 2] = Field(1, description="1 = retiene el receptor · 2 = retiene el emisor")
+    items: list[ItemBHE] = Field(min_length=1, max_length=14)
+
+    @field_validator("rut_login", "rut_receptor")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        cuerpo, dv = separar_rut(v)
+        return f"{cuerpo}-{dv}"
+
+
+class PedidoEmitirBHE(PedidoBHE):
+    bruto_esperado: int = Field(gt=0, description="Monto bruto que debe mostrar el borrador del SII; si no coincide, no se emite")
+    confirmo_emision: Literal[True] = Field(description="Debe ser true: la emisión es irreversible")
+
+
+def _datos_bhe(p: PedidoBHE) -> dict:
+    return {"rut_receptor": p.rut_receptor, "nombre_receptor": p.nombre_receptor, "domicilio": p.domicilio, "comuna": p.comuna,
+            "tipo_retencion": p.tipo_retencion, "items": [i.model_dump() for i in p.items]}
+
+
+@router.post("/bhe/borrador")
+def bhe_borrador(p: PedidoBHE, request: Request):
+    """Borrador de la boleta tal como lo arma el SII (montos, receptor, emisor). NO emite."""
+    resultado, reusada = gestor.ejecutar(p.rut_login, p.clave.get_secret_value(), lambda s: bhe_emision.borrador(s, _datos_bhe(p)))
+    request.state.sesion_reusada = reusada
+    return resultado
+
+
+@router.post("/bhe/emitir")
+def bhe_emitir(p: PedidoEmitirBHE, request: Request):
+    """EMITE la boleta (irreversible; solo se corrige anulándola en el SII). Antes del envío final verifica que el
+    borrador del SII tenga el receptor y el bruto esperados. Si falla después del envío: error bhe_resultado_incierto."""
+    resultado, reusada = gestor.ejecutar(p.rut_login, p.clave.get_secret_value(),
+                                         lambda s: bhe_emision.emitir(s, _datos_bhe(p), p.bruto_esperado))
+    request.state.sesion_reusada = reusada
+    return resultado
