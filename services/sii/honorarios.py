@@ -69,8 +69,8 @@ def _boletas(html: str, tipo: str) -> list[dict]:
         # anulación marcada SOLO en 'fechaanulacion'.
         anulada = estado.upper().startswith("A") or bool((v("fechaanulacion") or "").strip())
         retencion = _entero(v("retencion_receptor"))
-        if tipo == "emitidas":
-            retencion = _entero(v("retencion_emisor")) or retencion
+        propia = _entero(v("retencion_emisor")) if tipo == "emitidas" else 0      # la paga el emisor en su F29
+        retencion = propia or retencion
         rut = v(rut_c)
         salida.append({
             "folio": _entero(v("nroboleta")),
@@ -79,6 +79,7 @@ def _boletas(html: str, tipo: str) -> list[dict]:
             "contraparte_nombre": v(nombre_c),
             "bruto": _entero(v("totalhonorarios")),
             "retencion": retencion,
+            "retencion_emisor": propia,
             "liquido": _entero(v("honorariosliquidos")),
             "estado": estado,
             "anulada": anulada,
@@ -134,6 +135,7 @@ def informe(s: SesionSII, tipo: str, rut: str, dv: str, periodo: str) -> dict:
             "anuladas": len(lista) - len(vigentes),
             "bruto": sum(b["bruto"] for b in vigentes),
             "retencion": sum(b["retencion"] for b in vigentes),
+            "retencion_emisor": sum(b["retencion_emisor"] for b in vigentes),
             "liquido": sum(b["liquido"] for b in vigentes),
         },
     }

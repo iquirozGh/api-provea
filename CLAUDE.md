@@ -31,7 +31,7 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | GET | `/v1/estado` | Tablero: sesiones en caché, vigía, uso 24 h por ruta (sin RUT) |
 | POST | `/v1/sii/rcv/resumen` | RCV del período `{rut_login, clave, rut?, periodo:"AAAAMM"}` → ventas/compras: detalle tal cual el SII (+`signo`) y totales netos (NC 60/61/112 restan) |
 | POST | `/v1/sii/f29/estado` | F29 del período → `declarado`, `vigente` (Vigente manda; si no, la más reciente) e `historial` |
-| POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas |
+| POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas; `retencion_emisor` = retención que paga el propio emisor (la que obliga al F29) |
 | POST | `/v1/sii/honorarios/recibidas` | BHE recibidas del mes (contraparte = emisor) + totales sin anuladas |
 | POST | `/v1/sii/honorarios/terceros` | BTE de terceros emitidas en el mes (prestador + retención) + totales sin anuladas; solo RUT de login |
 | POST | `/v1/sii/f29/propuesta` | Códigos que el SII propone para el F29 `[{codigo, valor}]` + `tipo_propuesta` |

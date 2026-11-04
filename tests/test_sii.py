@@ -449,7 +449,7 @@ def test_bhe_emitidas(cliente, token, sii):
     assert len(js["boletas"]) == 3
     b1 = js["boletas"][0]
     assert b1["folio"] == 1 and b1["fecha"] == "2026-09-23" and b1["bruto"] == 100000
-    assert b1["retencion"] == 15250 and b1["contraparte_rut"] == "22222222-2"
+    assert b1["retencion"] == 15250 and b1["retencion_emisor"] == 15250 and b1["contraparte_rut"] == "22222222-2"
     assert falso.pedidos_bhe[0]["cbmesinformemensual"] == "09"
 
 
@@ -459,14 +459,14 @@ def test_bhe_anulada_por_fecha_aunque_estado_s(cliente, token, sii):
     b2 = js["boletas"][1]
     assert b2["estado"] == "S" and b2["anulada"] is True and b2["fecha_anulacion"] == "2026-10-07"
     assert js["totales"] == {"vigentes": 2, "anuladas": 1, "bruto": 200000,
-                             "retencion": 30500, "liquido": 169500}
+                             "retencion": 30500, "retencion_emisor": 30500, "liquido": 169500}
 
 
 def test_bhe_recibidas_contraparte_es_el_emisor(cliente, token, sii):
     sii()
     b = _pedir_bhe(cliente, token, "recibidas").json()["boletas"][0]
     assert b["contraparte_rut"] == "11111111-1" and b["contraparte_nombre"] == "Ñuñoa Asesorías"
-    assert b["retencion"] == 15250
+    assert b["retencion"] == 15250 and b["retencion_emisor"] == 0
 
 
 def test_bhe_pagina_de_a_100(cliente, token, sii):
