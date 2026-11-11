@@ -93,6 +93,25 @@ def estado(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
     }
 
 
+def _numero(v) -> int | float:
+    """Valor de un código propuesto. Los montos llegan enteros, pero las TASAS (115 PPM, etc.) traen decimales
+    («0,125» o «0.125»): con _entero quedaban 125 (trampa vista en nov-2026: PPM 0,1 % leído como 1 %)."""
+    if isinstance(v, (int, float)):
+        return v
+    t = (v or "").strip().replace(" ", "")
+    if re.fullmatch(r"-?\d+", t):
+        return int(t)
+    if "," in t:                                          # coma decimal (y puntos de miles, si vienen)
+        t = t.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+", t):     # 1.234.567: puntos de miles («0.125» no)
+        return int(t.replace(".", ""))
+    try:
+        n = float(t)
+    except ValueError:
+        return _entero(t)
+    return int(n) if n.is_integer() else n
+
+
 def propuesta(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
     """periodo = 'AAAAMM'. Códigos que el SII propone para el F29 del período, con su valor."""
     payload = {
@@ -104,7 +123,7 @@ def propuesta(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
                  "mes": periodo[4:], "anno": periodo[:4]},
     }
     data = _consultar(s, URL_PROPUESTA, payload, rut, dv) or {}
-    codigos = [{"codigo": int(c["codigo"]), "valor": _entero(c.get("valor"))}
+    codigos = [{"codigo": int(c["codigo"]), "valor": _numero(c.get("valor"))}
                for c in (data.get("listCodPropuestos") or []) if str(c.get("codigo") or "").isdigit()]
     return {
         "rut": f"{rut}-{dv}",

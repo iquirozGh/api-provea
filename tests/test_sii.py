@@ -16,8 +16,10 @@ class SIIFalso:
 
     def __init__(self, clave_ok=True, cod_rcv=0, falla_red=False, f29="vigente", n_bhe=3,
                  bte=(), bte_paginas=1, zeus_cortes=0, rcv_diferida=False, multas=(),
-                 anotacion=False, contribucion_vencida=False):
+                 anotacion=False, contribucion_vencida=False,
+                 pagina_rechazo="<html><title>Autenticación</title><p>Rut o Clave incorrecta</p></html>"):
         self.clave_ok, self.cod_rcv, self.falla_red, self.f29 = clave_ok, cod_rcv, falla_red, f29
+        self.pagina_rechazo = pagina_rechazo
         self.n_bhe = n_bhe
         self.bte, self.bte_paginas, self.zeus_cortes = list(bte), bte_paginas, zeus_cortes
         self.pedidos_bte = []
@@ -47,7 +49,7 @@ class SIIFalso:
             cookies = [("set-cookie", f"CSESSIONID={sid}; Domain=.sii.cl; Path=/")] if ok else []
             if ok:
                 self.validas.add(sid)
-            return httpx.Response(200, headers=cookies, text="<html>ok</html>")
+            return httpx.Response(200, headers=cookies, text="<html>ok</html>" if ok else self.pagina_rechazo)
         if req.url.host != "zeusr.sii.cl" and req.headers.get("cookie", "").split("CSESSIONID=")[-1].split(";")[0] \
                 not in self.validas:
             # Sesión desconocida, como el SII real: las APIs JSON (www4) responden 401;
@@ -340,6 +342,20 @@ def test_notas_de_credito_restan(cliente, token, sii):
     assert compras["totales"]["documentos"] == 3                            # se cuentan igual
 
 
+def test_rcv_compras_pendientes(cliente, token, sii):
+    falso = sii()
+    js = _pedir(cliente, token).json()
+    assert [p["data"]["estadoContab"] for p in falso.pedidos_rcv] == ["REGISTRO", "REGISTRO", "PENDIENTE"]
+    assert falso.pedidos_rcv[2]["data"]["operacion"] == "COMPRA"
+    assert js["compras_pendientes"]["totales"]["documentos"] == 3
+
+
+def test_rcv_sin_datos_pendientes_vacias(cliente, token, sii):
+    sii(cod_rcv=3)
+    assert _pedir(cliente, token).json()["compras_pendientes"] == {"detalle": [], "totales": {
+        "documentos": 0, "exento": 0, "neto": 0, "iva": 0, "iva_no_recuperable": 0, "iva_uso_comun": 0, "total": 0}}
+
+
 def test_rcv_otro_rut(cliente, token, sii):
     falso = sii()
     assert _pedir(cliente, token, rut="15792098").status_code == 200
@@ -565,6 +581,14 @@ def test_f29_propuesta_manda_mes_como_texto(cliente, token, sii):
     assert datos["mes"] == "09" and datos["anno"] == "2026"
 
 
+@pytest.mark.parametrize("texto, valor", [("0,125", 0.125), ("0,1", 0.1), ("0.125", 0.125), ("1", 1), ("1,5", 1.5),
+                                          ("185627", 185627), ("1.234.567", 1234567), ("-500", -500), ("", 0), (None, 0)])
+def test_f29_propuesta_tasas_con_decimales(texto, valor):
+    """Trampa nov-2026: la tasa PPM (115) «0,125» se leía como 125 y «0,1» como 1."""
+    from services.sii.f29 import _numero
+    assert _numero(texto) == valor
+
+
 def test_f29_propuesta_otro_rut_sin_permiso(cliente, token, sii):
     sii()
     r = _post(cliente, token, "/v1/sii/f29/propuesta", periodo="202609", rut="15792098")
@@ -605,6 +629,26 @@ def test_rcv_detalle_compras(cliente, token, sii):
                              "otros_impuestos_total": 6408, "total": 476}
     metodos = [m for m, _ in falso.pedidos]
     assert metodos.count("getOtrosImpuestos") == 1                       # solo el doc que los tiene
+
+
+def test_rcv_detalle_solo_algunos_tipos(cliente, token, sii):
+    """`tipos`: solo las notas de crédito (no se piden las facturas al SII)."""
+    falso = sii()
+    js = _post(cliente, token, "/v1/sii/rcv/detalle", periodo="202610", operacion="compras", tipos=[56, 61]).json()
+    assert [d["tipo_doc"] for d in js["documentos"]] == [61]
+    detalles = [d for m, d in falso.pedidos if m in ("getDetalleCompra", "getDetalleVenta")]
+    assert len(detalles) == 1
+
+
+def test_rcv_detalle_varios_estados_sin_desglose(cliente, token, sii):
+    """Libro de compras: registro + pendientes en una llamada; cada documento con su estado; sin otros impuestos."""
+    falso = sii()
+    js = _post(cliente, token, "/v1/sii/rcv/detalle", periodo="202610", operacion="compras",
+               estados=["REGISTRO", "PENDIENTE"], desglose=False).json()
+    assert [(d["tipo_doc"], d["estado"]) for d in js["documentos"]] == [(33, "REGISTRO"), (61, "REGISTRO"), (33, "PENDIENTE"), (61, "PENDIENTE")]
+    assert js["totales"]["documentos"] == 2 and js["errores"] == {}           # los totales son solo del registro
+    assert not any(m == "getOtrosImpuestos" for m, _ in falso.pedidos)
+    assert {d["data"]["estadoContab"] for m, d in falso.pedidos if m == "getDetalleCompra"} == {"REGISTRO", "PENDIENTE"}
 
 
 def test_rcv_detalle_diferida(cliente, token, sii):
