@@ -38,6 +38,8 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/rcv/detalle` | `+operacion: compras\|ventas` → documento por documento con `otros_impuestos`; `solo_resumen` = tipos sin detalle (boletas); totales netos |
 | POST | `/v1/sii/ventas-diarias` | Boletas (35/38/39/41) y comprobantes de pago (48) por día, por tipo y del mes |
 | POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
+| POST | `/v1/sii/giros/impuestos` | `{anio?, anios=7}` → giros de impuestos F29/F50 (GWT `rfiInternet`, una llamada por año): período, folio, formulario/asociado, emisión, vencimiento, estado, `saldo`, montos (giro, reajustes, intereses y multas, total con recargo), conceptos, eventos y detalle con glosas; `con_saldo`, `total_saldo`. Solo RUT de login |
+| POST | `/v1/sii/f29/integral` | `{hasta?, anios=7}` → Consulta Integral del F29 (GWT `sifmConsultaInternet`): por mes, declaración vigente (folio, fecha, con/sin pago) y estado de fiscalización (`O` sin observaciones, `Y`/`I`/`J`/`NFP`/`NFPG` con observaciones, `ND`/`-` debe declarar…) con el texto del SII; `con_observaciones`, `sin_declaracion` (hasta el período vigente). Solo RUT de login |
 | POST | `/v1/sii/contribuyente/perfil` | Ficha Mi SII (sin período): datos, domicilios, actividades con código, régimen/atributos, representantes, socios (%), documentos autorizados, participaciones en otras sociedades, historial (actividades terminadas con motivo, domicilios eliminados) y trámites; solo RUT de login |
 | POST | `/v1/sii/contribuyente/situacion` | Semáforo verde/amarillo/rojo + motivos: cumplimiento (opc 118), anotaciones vigentes (opc 28), situaciones (OPT 8), contribuciones con cuotas (opc 34); solo RUT de login |
 | POST | `/v1/sii/f29/anual` | `{anio}` → F29 del año (Mi SII OPT 10): folio, fecha, estado, plazo (día 20) y `dias_atraso`; `meses_sin_declaracion` entre inicio y término de giro, solo si tiene actividad de 1ª categoría |
@@ -63,7 +65,8 @@ del detalle RCV por volumen). Pedido mal formado: 422
 - `services/sii/` — extractores puros (reciben una sesión y devuelven un dict; no guardan
   nada): `sesion.py` (login HTTP + errores), `rut.py` (módulo 11), `rcv.py`, `f29.py`,
   `honorarios.py`, `bte.py`, `ventas_diarias.py`, `giros.py`, `misii.py` (puertas de Mi SII: portada,
-  `CViewCarta` JSON, `client001` HTML), `perfil.py`, `situacion.py` (situación + accesos). Las pruebas
+  `CViewCarta` JSON, `client001` HTML), `perfil.py`, `situacion.py` (situación + accesos), `gwt.py` (cliente
+  GWT-RPC genérico) e `integral.py` (Consulta Integral F29 y giros de impuestos). Las pruebas
   reemplazan `sesion.TRANSPORTE` por un SII simulado: nunca se llama al SII real en tests.
 - `migrations/` — SQL numerado, se aplica en cada deploy.
 - `scripts/` — `deploy.py`, `apply_migrations.py`, `crear_cliente.py`, `backup_db.py`.
@@ -83,7 +86,8 @@ del detalle RCV por volumen). Pedido mal formado: 422
 - **Cupo**: 10 logins/minuto global; pausa mínima 0,25 s entre peticiones al SII.
 - **Vigía** (`scripts/vigia.py`, timer :03/:33): sondas sin claves (formulario de login,
   APIs www4/www2 responden 401, páginas de loa redirigen a login, zeus BTE avisa "no autenticado",
-  ficha Mi SII responde codigoResp -2, tablas Mi SII cargan el login; 11 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
+  ficha Mi SII responde codigoResp -2, tablas Mi SII cargan el login, apps GWT: cargador + permutación + //EX
+  con aviso de login; 13 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
   por errores del SII, no del cliente). Avisa por Telegram al fallar (repite cada 6 h) y
   al recuperarse. Solo un entorno avisa: instalar prod apaga el vigía de test.
   Telegram: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `/etc/provea/api*.env`;
@@ -143,6 +147,29 @@ vecinos 8030/8031 · **api 8040/8041**.
   POST `CViewCarta.cgi` `opc=112` → `actEcos`, `representantes`, `socios`, `timbrajes`; listas
   vacías = fila con `codigoError "1"`. Solo el RUT de login. Otras opciones del JS de Mi SII
   (`client001.cgi` OPT=N, `CViewCarta.cgi` opc=19/20/21/31…) quedan por explorar.
+
+## Aplicaciones GWT del SII (Consulta Integral F29, Giros) — 2026-11-13
+
+ContaBach las leía con Selenium porque hablan **GWT-RPC** (no JSON). Ahora van por HTTP puro (`services/sii/gwt.py`):
+- `Modulo.cargar(base, nombre)`: `<nombre>.nocache.js` (público, sin sesión) → permutación `<hash>.cache.html` (1-2 MB,
+  caché 1 h; si una llamada falla se recarga una vez). De ese JS salen **solos**: la política de cada servicio
+  (`.call(this,base(),'formularioFacade','<32 hex>',…)`, cambia con cada versión del SII), la estructura de cada clase
+  (tabla `a[tipo]=[instanciar,leer,escribir]`; hay una tabla por servicio y en algunas la clase es `undefined`: se
+  ignora), los lectores (int/long/bool/double/texto/objeto; sus nombres ofuscados cambian por app) y los **nombres Java**
+  de los campos desde el `toString()` de cada clase (si lo tiene; las DTO de la integral no).
+- Respuesta `//OK[...]` se lee de atrás hacia adelante; largos en base64 propio (`'EiRcA'` = 76093184). Campos en orden
+  alfabético del nombre Java, padre primero. Sin sesión: `//EX[…"302|https://zeusr…/AUT2000/…"]` → `SesionExpirada`.
+- **Integral**: `SvcConsulta.getInfoIntegral("IVAEXP", hasta, años, RutDto{dv(char), rut(long)}, "DPS", null,
+  LogAuditoriaDTO{12 campos de auditoría; IP/unidad/token pueden ir vacíos}, "")`. Estado de la celda = **prefijo del
+  código** de la declaración (`OPVPHHA` → `O`); los textos están en el fragmento diferido `deferredjs/<perm>/51.cache.js`
+  (`cWc.Pg(código, texto)`), copiados en `integral.ESTADOS`. Mes sin DTO hasta el período vigente = `-`.
+- **Giros**: `FormularioFacade.findGiros(Integer año, null, null, Integer rut, String dv, false)`; saldo =
+  `efrmSaldoDeudor`, vencimiento = detalle código 15, montos = códigos 91-94 del `mapaCodigosDetalle`.
+- Verificado 13-nov contra ContaBach (EIRL con 13 giros y 28 períodos observados): 13/13 giros idénticos + 1 nuevo;
+  integral igual salvo meses posteriores a la última descarga de ContaBach. ~3 s la integral; ~1,3 s por año de giros.
+- Pruebas: `tests/test_gwt.py` con el JS público real (`tests/fixtures/sii_gwt/*.gz`) y respuestas inventadas
+  serializadas por un escritor GWT de prueba.
+- Por explorar en la misma app: `ConsultarDDJJService` («Consulta Integral DDJJ») → declaraciones juradas.
 
 ## Mi SII: secciones exploradas (2026-11-02)
 

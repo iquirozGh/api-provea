@@ -13,10 +13,16 @@ FORM_OK = ('<form class="form-inline" method="post" action="/cgi_AUT2000/CAutIni
            'name="411"><input id="rutcntr" name="rutcntr"><input id="clave" type="password" name="clave"></form>')
 
 
-def sii_sondas(form=FORM_OK, api_status=401, loa_movido=False, zeus_cortes=0):
+def sii_sondas(form=FORM_OK, api_status=401, loa_movido=False, zeus_cortes=0, gwt_roto=False):
     cortes = [zeus_cortes]
 
     def responder(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith(".nocache.js"):                     # cargador público de las apps GWT
+            return httpx.Response(200, text="" if gwt_roto else "var a='0123456789ABCDEF0123456789ABCDEF';")
+        if req.url.path.endswith(".cache.html"):
+            return httpx.Response(200, text="")
+        if req.headers.get("content-type", "").startswith("text/x-gwt-rpc"):
+            return httpx.Response(200, text='//EX[2,1,["x","302|https://zeusr.sii.cl/AUT2000/x"],0,7]')
         if req.url.host == "zeus.sii.cl":
             if cortes[0]:
                 cortes[0] -= 1
@@ -57,7 +63,12 @@ def _estado(lista):
 # ── Sondas ───────────────────────────────────────────────────────────
 def test_sondas_todo_ok():
     est = _estado(vigia.sondas_sii(sii_sondas()))
-    assert set(est.values()) == {"ok"} and len(est) == 11
+    assert set(est.values()) == {"ok"} and len(est) == 13
+
+
+def test_detecta_cambio_en_las_apps_gwt():
+    est = _estado(vigia.sondas_sii(sii_sondas(gwt_roto=True)))
+    assert est["gwt_integral"] == est["gwt_giros"] == "falla" and est["login_formulario"] == "ok"
 
 
 def test_detecta_cambio_en_formulario_de_login():

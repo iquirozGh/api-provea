@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bhe_emision, bte, f29, giros, honorarios, perfil, rcv, situacion, ventas_diarias
+from services.sii import bhe_emision, bte, f29, giros, honorarios, integral, perfil, rcv, situacion, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -44,6 +44,16 @@ class PedidoDetalle(PedidoPeriodo):
 
 class PedidoAnio(Credencial):
     anio: int = Field(ge=2000, le=2100, description="Año calendario, ej. 2026")
+
+
+class PedidoIntegral(Credencial):
+    hasta: int | None = Field(None, ge=2000, le=2100, description="Último año de la ventana (por defecto, el actual)")
+    anios: int = Field(7, ge=1, le=7, description="Cuántos años hacia atrás (el SII muestra hasta 7)")
+
+
+class PedidoGiros(Credencial):
+    anio: int | None = Field(None, ge=2000, le=2100, description="Solo este año; sin él, los últimos `anios`")
+    anios: int = Field(7, ge=1, le=7, description="Cuántos años, contando el actual (una consulta por año)")
 
 
 class PedidoAccesos(Credencial):
@@ -115,6 +125,21 @@ def ventas_diarias_(p: PedidoPeriodo, request: Request):
 def giros_multas(p: Credencial, request: Request):
     """Giros de multas vigentes (cuenta corriente). Solo para el RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: giros.multas(s, rut, dv))
+
+
+@router.post("/f29/integral")
+def f29_integral(p: PedidoIntegral, request: Request):
+    """Consulta Integral del F29: por cada mes de los últimos años, la declaración vigente (folio, fecha,
+    con/sin pago) y su estado de fiscalización (sin observaciones, con observaciones, debe declarar…).
+    Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: integral.integral(s, rut, dv, p.hasta, p.anios))
+
+
+@router.post("/giros/impuestos")
+def giros_impuestos(p: PedidoGiros, request: Request):
+    """Giros de impuestos (F29/F50) emitidos por el SII: período, folio, emisión, vencimiento, estado,
+    saldo, montos (giro, reajustes, intereses y multas), conceptos y eventos. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: integral.giros(s, rut, dv, p.anio, p.anios))
 
 
 @router.post("/f29/anual")

@@ -48,6 +48,12 @@ SONDA_BTE = ("bte_terceros", "Informe BTE de terceros",
              "https://zeus.sii.cl/cvc_cgi/bte/bte_indiv_cons2?DIA=1&MESM=01&ANOM=2026&TIPO=mensual"
              "&AUTEN=RUTCLAVE&CNTR=1&PAGINA=1", "no se encuentra autenticado")
 INTENTOS_ZEUS = 3
+# Aplicaciones GWT (Consulta Integral F29, Giros): el cargador público responde, la permutación existe y el servicio,
+# sin sesión, contesta //EX con el aviso de login (302 a /AUT2000/). Liviano: no baja los ~2 MB de JavaScript.
+SONDAS_GWT = {
+    "gwt_integral": ("Consulta Integral F29", "https://www4.sii.cl/sifmConsultaInternet/", "sifmConsulta", "svcConsulta"),
+    "gwt_giros": ("Giros de impuestos", "https://www4.sii.cl/rfiInternet/", "rfi", "formularioFacade"),
+}
 
 
 def _chequeo(id_: str, nombre: str, ok: bool, detalle: str) -> dict:
@@ -123,6 +129,23 @@ def sondas_sii(transport: httpx.BaseTransport | None = None) -> list[dict]:
                                    f"respondió HTTP {r.status_code} sin el aviso de sesión (¿cambió?)"))
         except httpx.HTTPError as exc:
             salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
+
+        for id_, (nombre, base, modulo, servicio) in SONDAS_GWT.items():
+            try:
+                perms = re.findall(r"'([0-9A-F]{32})'", c.get(f"{base}{modulo}.nocache.js").text)
+                if not perms:
+                    salida.append(_chequeo(id_, nombre, False, "el cargador de la aplicación cambió (sin permutaciones)"))
+                    continue
+                if c.head(f"{base}{perms[0]}.cache.html").status_code != 200:
+                    salida.append(_chequeo(id_, nombre, False, "no se encuentra el código de la aplicación"))
+                    continue
+                r = c.post(f"{base}{servicio}", content=f"7|0|4|{base}|0|x|y|1|2|3|4|0|".encode(),
+                           headers={"Content-Type": "text/x-gwt-rpc; charset=utf-8"})
+                ok = r.status_code == 200 and r.text.startswith("//EX") and "AUT2000" in r.text
+                salida.append(_chequeo(id_, nombre, ok, "responde" if ok else
+                                       f"respondió HTTP {r.status_code} sin el aviso de login (¿cambió?)"))
+            except httpx.HTTPError as exc:
+                salida.append(_chequeo(id_, nombre, False, f"no responde ({type(exc).__name__})"))
     return salida
 
 
