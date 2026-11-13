@@ -63,7 +63,7 @@ def _estado(lista):
 # ── Sondas ───────────────────────────────────────────────────────────
 def test_sondas_todo_ok():
     est = _estado(vigia.sondas_sii(sii_sondas()))
-    assert set(est.values()) == {"ok"} and len(est) == 13
+    assert set(est.values()) == {"ok"} and len(est) == 14
 
 
 def test_detecta_cambio_en_las_apps_gwt():

@@ -32,6 +32,7 @@ SONDAS_401 = {   # APIs JSON: sin sesión responden 401 (señal de que siguen ah
     "api_ventas_diarias": ("API ventas diarias", "POST", "https://www4.sii.cl/complementoscvui/services/data/"
                            "facadeServiceBoletasDiarias/obtieneListaBoletasMes"),
     "api_giros": ("API pago de giros", "GET", "https://www2.sii.cl/pagogiro-ms/api/listar-ctacte"),
+    "api_dj_renta": ("API DJ de renta", "POST", "https://www4.sii.cl/djconsultarentaui/services/data/facadeService/getDjIntegralAnual"),
 }
 # Ficha de Mi SII: sin sesión responde 200 con codigoResp -2.
 SONDA_MISII = ("misii_ficha", "Ficha Mi SII", "https://misiir.sii.cl/cgi_misii/CViewCarta.cgi")

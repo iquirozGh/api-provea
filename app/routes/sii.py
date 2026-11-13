@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bhe_emision, bte, f29, giros, honorarios, integral, perfil, rcv, situacion, ventas_diarias
+from services.sii import bhe_emision, bte, dj, f29, giros, honorarios, integral, perfil, rcv, situacion, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -54,6 +54,10 @@ class PedidoIntegral(Credencial):
 class PedidoGiros(Credencial):
     anio: int | None = Field(None, ge=2000, le=2100, description="Solo este año; sin él, los últimos `anios`")
     anios: int = Field(7, ge=1, le=7, description="Cuántos años, contando el actual (una consulta por año)")
+
+
+class PedidoAnioTributario(Credencial):
+    anio: int | None = Field(None, ge=2000, le=2100, description="Año tributario (ej. 2026 = renta 2025); por defecto, el vigente en el SII")
 
 
 class PedidoAccesos(Credencial):
@@ -140,6 +144,21 @@ def giros_impuestos(p: PedidoGiros, request: Request):
     """Giros de impuestos (F29/F50) emitidos por el SII: período, folio, emisión, vencimiento, estado,
     saldo, montos (giro, reajustes, intereses y multas), conceptos y eventos. Solo para el RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: integral.giros(s, rut, dv, p.anio, p.anios))
+
+
+@router.post("/dj/presentadas")
+def dj_presentadas(p: PedidoAnioTributario, request: Request):
+    """Declaraciones juradas de renta presentadas y su estado (Aceptada, …) en el año tributario y los dos
+    anteriores. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: dj.presentadas(s, rut, dv, p.anio))
+
+
+@router.post("/dj/terceros")
+def dj_terceros(p: PedidoAnioTributario, request: Request):
+    """Información que terceros informaron al SII sobre el contribuyente para el año tributario (base de la
+    propuesta del F22): DJ 1879, 1887, 1890, 1948…, PPM anual actualizado, ingresos F29 vs RCV, préstamos.
+    Cada sección: código, título, columnas, filas y `valores` {columna: monto}. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: dj.terceros(s, rut, dv, p.anio))
 
 
 @router.post("/f29/anual")

@@ -40,6 +40,8 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
 | POST | `/v1/sii/giros/impuestos` | `{anio?, anios=7}` → giros de impuestos F29/F50 (GWT `rfiInternet`, una llamada por año): período, folio, formulario/asociado, emisión, vencimiento, estado, `saldo`, montos (giro, reajustes, intereses y multas, total con recargo), conceptos, eventos y detalle con glosas; `con_saldo`, `total_saldo`. Solo RUT de login |
 | POST | `/v1/sii/f29/integral` | `{hasta?, anios=7}` → Consulta Integral del F29 (GWT `sifmConsultaInternet`): por mes, declaración vigente (folio, fecha, con/sin pago) y estado de fiscalización (`O` sin observaciones, `Y`/`I`/`J`/`NFP`/`NFPG` con observaciones, `ND`/`-` debe declarar…) con el texto del SII; `con_observaciones`, `sin_declaracion` (hasta el período vigente). Solo RUT de login |
+| POST | `/v1/sii/dj/presentadas` | `{anio?}` (año tributario; por defecto el vigente) → DJ de renta presentadas y su estado por AT (`anio` y 2 anteriores), app JSON `djconsultarentaui` `getDjIntegralAnual`. Solo RUT de login |
+| POST | `/v1/sii/dj/terceros` | `{anio?}` → información de terceros para el F22 (`getAgenteRetenedor`, periodo `AAAA00`): por código (1879, 1887, 1890, 1948, 29 PPM anual, 39, 303…) título, `columnas` (cabeceras de varios niveles unidas con « · »), `filas` y `valores` {columna: monto}. Solo RUT de login |
 | POST | `/v1/sii/contribuyente/perfil` | Ficha Mi SII (sin período): datos, domicilios, actividades con código, régimen/atributos, representantes, socios (%), documentos autorizados, participaciones en otras sociedades, historial (actividades terminadas con motivo, domicilios eliminados) y trámites; solo RUT de login |
 | POST | `/v1/sii/contribuyente/situacion` | Semáforo verde/amarillo/rojo + motivos: cumplimiento (opc 118), anotaciones vigentes (opc 28), situaciones (OPT 8), contribuciones con cuotas (opc 34); solo RUT de login |
 | POST | `/v1/sii/f29/anual` | `{anio}` → F29 del año (Mi SII OPT 10): folio, fecha, estado, plazo (día 20) y `dias_atraso`; `meses_sin_declaracion` entre inicio y término de giro, solo si tiene actividad de 1ª categoría |
@@ -87,7 +89,7 @@ del detalle RCV por volumen). Pedido mal formado: 422
 - **Vigía** (`scripts/vigia.py`, timer :03/:33): sondas sin claves (formulario de login,
   APIs www4/www2 responden 401, páginas de loa redirigen a login, zeus BTE avisa "no autenticado",
   ficha Mi SII responde codigoResp -2, tablas Mi SII cargan el login, apps GWT: cargador + permutación + //EX
-  con aviso de login; 13 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
+  con aviso de login, API DJ de renta 401; 14 chequeos) + tráfico 24 h (≥3 fallas y ≥50%
   por errores del SII, no del cliente). Avisa por Telegram al fallar (repite cada 6 h) y
   al recuperarse. Solo un entorno avisa: instalar prod apaga el vigía de test.
   Telegram: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `/etc/provea/api*.env`;
@@ -170,6 +172,16 @@ ContaBach las leía con Selenium porque hablan **GWT-RPC** (no JSON). Ahora van 
 - Pruebas: `tests/test_gwt.py` con el JS público real (`tests/fixtures/sii_gwt/*.gz`) y respuestas inventadas
   serializadas por un escritor GWT de prueba.
 - Por explorar en la misma app: `ConsultarDDJJService` («Consulta Integral DDJJ») → declaraciones juradas.
+
+## DJ de renta (`djconsultarentaui`) — 2026-11-13
+
+- La «Consulta Integral DDJJ» de la app GWT de la integral F29 es solo de DJ de IVA/mensuales (3500, 3561-3563, 3601-3603,
+  3324, 3325, IECV): NO sirve para renta.
+- Las DJ de renta: Angular con API JSON en `/djconsultarentaui/services/data/facadeService/<metodo>`, sobre como el RCV
+  (respuesta `{metaData:{errors}, data}`); antes, un GET a `/djconsultarentaui/internet/`. `obtenerPeriodo` (POST vacío) →
+  AT vigente. Respuestas a veces con mojibake y guiones invisibles (U+00AD): `dj._texto`.
+- Escritura que NUNCA se llama: `anularDJ`, `createMessage`, `updateMessage` (`dj._PERMITIDOS`). Por explorar:
+  `getDjHistorial`, `getDjObservacion`, `getObsInconsistencia`, `getCertificado`, `getDjIntegralAnualDetalle`.
 
 ## Mi SII: secciones exploradas (2026-11-02)
 
