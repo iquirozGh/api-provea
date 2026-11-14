@@ -10,8 +10,10 @@ import httpx
 
 from services.sii import misii
 from services.sii.honorarios import _entero
-from services.sii.sesion import (ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion,
+from services.sii.sesion import (ErrorSII, LimiteSII, SesionExpirada, SesionSII, SIINoDisponible, SinAutorizacion,
                                  sesion_rechazada)
+
+ESPERA_LIMITE = 900          # segundos sugeridos (Retry-After) cuando el SII responde 429
 
 URL_ESTADO = ("https://www4.sii.cl/propuestaf29ui/services/data/"
               "facadeAdapterService/getDeclaracionConEstados")
@@ -57,6 +59,8 @@ def _consultar(s: SesionSII, url: str, payload: dict, rut: str, dv: str) -> dict
         r = s.client.post(url, json=payload, headers=HEADERS_F29)
         if sesion_rechazada(r):
             raise SesionExpirada("La sesión del SII venció.")
+        if r.status_code == 429:                          # el SII limita por volumen (visto 13-nov tras ~400 consultas)
+            raise LimiteSII("El SII limitó por volumen las consultas del F29: reintentar más tarde.", ESPERA_LIMITE)
         r.raise_for_status()
         js = r.json()
     except (httpx.HTTPError, ValueError) as exc:

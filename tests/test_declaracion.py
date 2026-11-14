@@ -90,3 +90,24 @@ def test_folio_de_una_rectificada(cliente, token, sii_decl):
 def test_otro_rut_en_la_respuesta_se_rechaza(cliente, token, sii_decl):
     sii_decl(rut_respuesta=11111111)
     assert _post(cliente, token, "/v1/sii/f29/declaracion", periodo="202609").status_code == 403
+
+
+def test_con_folio_no_consulta_el_estado(cliente, token, sii_decl):
+    falso = sii_decl()
+    js = _post(cliente, token, "/v1/sii/f29/declaracion", periodo="202609", folio=9352741616).json()
+    assert js["folio"] == 9352741616 and falso.pedidos_f29 == []          # el estado del F29 lo limita el SII
+    assert js["monto"] is None or isinstance(js["monto"], (int, float))
+    assert _post(cliente, token, "/v1/sii/f29/declaracion", periodo="202609", folio=1).status_code == 404
+
+
+def test_429_del_sii_es_limite(cliente, token, sii_decl, monkeypatch):
+    falso = sii_decl()
+    original = falso.__class__.__call__
+
+    def limitado(self, req):
+        if req.url.path.endswith("getDeclaracionConEstados"):
+            return httpx.Response(429, text="Too Many Requests")
+        return original(self, req)
+    monkeypatch.setattr(falso.__class__, "__call__", limitado)
+    r = _post(cliente, token, "/v1/sii/f29/pdf", periodo="202609")
+    assert r.status_code == 429 and r.json()["error"] == "limite_sii" and r.headers["retry-after"] == "900"

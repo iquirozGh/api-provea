@@ -25,7 +25,11 @@ class SinDeclaracion(ErrorSII):
     codigo = "sii_sin_declaracion"
 
 
-def _vigente(s: SesionSII, rut: str, dv: str, periodo: str, folio: int | None) -> dict:
+def _vigente(s: SesionSII, rut: str, dv: str, periodo: str, folio: int | None, sin_estado: bool = False) -> dict:
+    """Declaración a usar. Con folio y `sin_estado`, no se consulta el estado del F29 (el SII lo limita por volumen:
+    429 visto el 13-nov); el resto sale de la declaración completa (GWT, otro servicio)."""
+    if folio and sin_estado:
+        return {"folio": int(folio)}
     est = f29.estado(s, rut, dv, periodo)
     decl = est["historial"] if folio else [est["vigente"]] if est["vigente"] else []
     d = next((x for x in decl if x and (not folio or str(x.get("folio")) == str(folio))), None)
@@ -59,12 +63,12 @@ def declaracion(s: SesionSII, rut: str, dv: str, periodo: str, folio: int | None
     del formulario completo."""
     if rut != s.rut:
         raise SinAutorizacion("La consulta de declaraciones solo entrega las del RUT con que se inicia sesión.")
-    d = _vigente(s, rut, dv, periodo, folio)
+    d = _vigente(s, rut, dv, periodo, folio, sin_estado=True)
     r = integral._llamar(s, integral.BASE_GIROS, "rfi", "formularioFacade", integral.FACADE, "findDeclaracionesByFolio",
                          [("long", int(d["folio"])), ("int", 29)])
     forms = [x for x in (r or []) if isinstance(x, dict) and str(x.get("efrmFolio")) == str(d["folio"])]
     if not forms:
-        raise SIINoDisponible("El SII no entregó la declaración del folio pedido.")
+        raise SinDeclaracion(f"El SII no muestra una declaración con folio {d['folio']} para {periodo}.")
     fi = forms[0]
     if str(fi.get("efrmRut")) != rut:
         raise SinAutorizacion("El SII entregó una declaración de otro RUT.")
@@ -78,9 +82,10 @@ def declaracion(s: SesionSII, rut: str, dv: str, periodo: str, folio: int | None
         "tipo_ingreso": (fi.get("descIngreso") or "").strip() or None,
         "fecha_presentacion": _fecha_hora(fi.get("efrmFechaStr"), fi.get("efrmHoraStr")),
         "fecha_envio_tgr": _fecha_hora(fi.get("efrmFechaEnvioTgrStr"), fi.get("efrmHoraEnvioTgrStr")),
-        "monto": d.get("monto"),
         "codigos": _codigos(dce.get("declXmldata")),
     }
+    salida["monto"] = d.get("monto") if d.get("monto") is not None else next(
+        (c["valor"] for c in salida["codigos"] if c["codigo"] == 91 and isinstance(c["valor"], (int, float))), None)
     if con_html:
         salida["html"] = dce.get("declaracionHtml")
     return salida
