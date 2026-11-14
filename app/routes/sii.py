@@ -56,6 +56,10 @@ class PedidoGiros(Credencial):
     anios: int = Field(7, ge=1, le=7, description="Cuántos años, contando el actual (una consulta por año)")
 
 
+class PedidoMultas(Credencial):
+    detalle: bool = Field(True, description="Imprimir cada giro (en memoria) para leer su naturaleza y la condonación")
+
+
 class PedidoDeclaracion(PedidoPeriodo):
     folio: int | None = Field(None, description="Una declaración en particular (rectificada, anulada…); sin él, la vigente")
 
@@ -134,9 +138,11 @@ def ventas_diarias_(p: PedidoPeriodo, request: Request):
 
 
 @router.post("/giros/multas")
-def giros_multas(p: Credencial, request: Request):
-    """Giros de multas vigentes (cuenta corriente). Solo para el RUT de login."""
-    return _extraer(request, p, lambda s, rut, dv: giros.multas(s, rut, dv))
+def giros_multas(p: PedidoMultas, request: Request):
+    """Cuenta corriente de «Consulta y Pago de Giros»: multas de DJ, giros de renta (F22) y otros que no son F29.
+    Con `detalle`, cada giro trae su naturaleza (glosa del giro impreso), recargos, condonación vigente y el total a
+    pagar en el SII. Solo para el RUT de login. No paga ni guarda nada."""
+    return _extraer(request, p, lambda s, rut, dv: giros.multas(s, rut, dv, p.detalle))
 
 
 @router.post("/f29/integral")

@@ -3,3 +3,4 @@ starlette==0.49.3          # >= 0.49.1: corrige CVE-2025-62727. Fijada explícit
 uvicorn[standard]==0.32.1
 httpx==0.28.1
 python-dotenv==1.0.1
+pypdf==5.1.0          # leer el giro impreso del SII (en memoria)

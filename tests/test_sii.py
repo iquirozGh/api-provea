@@ -1,10 +1,12 @@
 """Extractores SII contra un SII simulado (httpx.MockTransport): nunca se llama al real."""
+import base64
 import json
 
 import httpx
 import pytest
 
 from app.database import conectar
+from services.sii import giros as giros_sii
 from services.sii import sesion
 from services.sii.rut import calcular_dv, separar_rut
 
@@ -125,6 +127,11 @@ class SIIFalso:
                    "detMntIVA": 95 if tipo == 33 else 19, "detMntTotal": 595 if tipo == 33 else 119,
                    "totalDtoiMontoImp": 6408 if tipo == 33 else 0, "descTipoTransaccion": "Del Giro"}
             return httpx.Response(200, json={"respEstado": {"codRespuesta": 0}, "data": [doc]})
+        if req.url.host == "www2.sii.cl" and req.url.path.endswith("pagobanco-pdf"):
+            self.pedidos.append((req.url.path, json.loads(req.content)))
+            return httpx.Response(200, json={"nombre": "PagoGiroEnBanco", "filecontent": base64.b64encode(b"%PDF-falso").decode()})
+        if req.url.host == "www2.sii.cl" and req.url.path.endswith(("pagar-giros", "valida-pago-trx")):
+            raise AssertionError("la API nunca debe pagar giros")
         if req.url.host == "www2.sii.cl" and req.url.path.endswith("listar-ctacte"):
             return httpx.Response(200, json={"contribuyente": {"rut": 16458204, "dv": "3", "nombre": "FERNANDO"},
                                              "listCuentaCorriente": self.multas})
@@ -664,13 +671,55 @@ def test_rcv_detalle_operacion_invalida(cliente, token, sii):
 
 
 # ── Giros de multas ──────────────────────────────────────────────────
-def test_giros_multas(cliente, token, sii):
-    sii(multas=[{"folioGiro": 123, "formulario": "21", "fechaEmision": "2026-05-01",
-                 "fechaVencimiento": "2026-06-01", "totalPagar": "45.000"}])
+# Texto real (pypdf) de un giro impreso, con datos del contribuyente cambiados.
+GIRO_DJ = ("GIRO Y COMPROBANTE DE PAGO DE IMPUESTO Y\nMULTAS\nFormulario 21\nSr.(a)\nEMPRESA DE PRUEBA SPA\n11.111.111 - 1\n"
+           "Folio [007]: 13604707\nPeriodo Tributario Fecha de\nReliquidación801\n21\n003\n11.111.111 - 1\n015\n00/00/0000\n115\n"
+           "03/2026\n815\n14/11/2026\nGlosa\nPor Declaracion Jurada F1948 Folio DJ = 3207118 presentada Fuera de Plazo - AT 2026\n"
+           "Código de Unidad Emisora\nAño - Número Liquidación\nPlan de Fiscalización\n918\n900\n151\n  55555\n \n \n"
+           "Número Formulario Origen\nFolio Formulario de Origen\nFecha Emisión Giro\nDiscriminante de Recargo\n020\n017\n215\n500\n"
+           "1948\n  3207118\n  08/04/2026\n  -1\nMonto Interés\n931\n9311\n9312\n932\n  0\n  0\n  0\n  0\n"
+           "% Condonación\nNúmero de resolución\nVigencia % Condonación\n060\n922\n915\n  50\n  555555005105214\n  30/11/2026\n"
+           "Detalle de Impuesto o Multa a Pagar\nMultas en UTM y Otras Pago\nDiferido Decl. de Renta 258 34.944 (+)\nTotal Giro\n"
+           "Reajuste (IPC)\nInterés y Multa\nCondonación SII\n091\n092\n093\n795\n  34.944\n  0\n  0\n  17.472\n(=)\n(+)\n(+)\n(-)\n"
+           "Total a Pagar 094   17.472 (=)\nFirma y Timbre Cajero")
+GIRO_F22 = ("Formulario 45\nFolio [007]: 49332416\n015\n30/04/2026\n415\n04/2026\n815\n14/11/2026\nGlosa\n"
+            "F.Plazo Dif.Pago Fuera de Plazo\nCódigo de Unidad Emisora\n020\n017\n215\n500\n22\n  49332416\n  26/08/2026\n  777\n"
+            "060\n922\n915\n  42\n  555555005105213\n  30/11/2026\nDetalle de Impuesto o Multa a Pagar\n"
+            "Dif.pago F22 fuera de plazo 356 117.892 (+)\nTotal Giro\n091\n092\n093\n795\n  117.892\n  4.126\n  17.282\n  7.258\n"
+            "Total a Pagar 094   132.042 (=)")
+CUENTA_REAL = {"folio": 13604707, "fecEmision": "08-04-2026", "fecVencimiento": None, "annoVencimiento": "Sin Vencimiento",
+               "negCodigo": "21004", "emisor": "DDJJ Renta", "totalGiro": "0", "enProceso": "NO", "deudaNeta": "34944",
+               "totalPagar": "0", "moneda": "CLP", "estado": "POR PAGAR", "tipo": 21, "periodoTributario": "202603",
+               "codigoParcial": 258, "montoDeudaActual": "34944", "movs": 1, "isPrintGiro": True}
+
+
+def test_detalle_del_giro_impreso():
+    d = giros_sii.detalle_impreso(GIRO_DJ)
+    assert d["glosa"].startswith("Por Declaracion Jurada F1948") and d["periodo"] == "202603" and d["vencimiento_legal"] is None
+    assert d["formulario_origen"] == 1948 and d["folio_origen"] == "3207118" and d["reliquidado"] == "2026-11-14"
+    assert d["condonacion_pct"] == 50 and d["condonacion_hasta"] == "2026-11-30"
+    assert d["conceptos"] == [{"concepto": "Multas en UTM y Otras Pago Diferido Decl. de Renta", "codigo": 258, "monto": 34944}]
+    assert (d["giro"], d["condonacion"], d["total_pagar"]) == (34944, 17472, 17472)
+    assert d["naturaleza"] == {"tipo": "dj_fuera_de_plazo", "texto": "Multa DJ 1948 fuera de plazo · AT 2026", "dj": 1948,
+                               "folio_dj": "3207118", "anio_tributario": 2026}
+    f = giros_sii.detalle_impreso(GIRO_F22)
+    assert f["periodo"] == "202604" and f["vencimiento_legal"] == "2026-04-30" and f["formulario_origen"] == 22
+    assert (f["giro"], f["reajuste"], f["interes_multa"], f["condonacion"], f["total_pagar"]) == (117892, 4126, 17282, 7258, 132042)
+    assert f["naturaleza"] == {"tipo": "otro", "texto": "Dif.pago F22 fuera de plazo"}
+
+
+def test_giros_multas(cliente, token, sii, monkeypatch):
+    monkeypatch.setattr(giros_sii, "_texto_pdf", lambda contenido: GIRO_DJ)
+    falso = sii(multas=[CUENTA_REAL])
     js = _post(cliente, token, "/v1/sii/giros/multas").json()
     g = js["giros"][0]
-    assert g["folio"] == "123" and g["saldo"] == 45000 and g["fecha_vencimiento"] == "2026-06-01"
-    assert g["sii"]["folioGiro"] == 123 and js["total_saldo"] == 45000
+    assert g["folio"] == "13604707" and g["saldo"] == 34944 and g["fecha_emision"] == "2026-04-08" and g["fecha_vencimiento"] is None
+    assert g["negocio"] == "DDJJ Renta" and g["periodo"] == "202603" and g["codigo"] == 258 and g["formulario"] == 21
+    assert g["detalle"]["naturaleza"]["dj"] == 1948 and g["detalle"]["total_pagar"] == 17472
+    assert js["total_saldo"] == 34944 and js["total_pagar_sii"] == 17472
+    assert [p for p, _ in falso.pedidos if p.endswith("pagobanco-pdf")]              # imprimió el giro (en memoria)
+    sin = _post(cliente, token, "/v1/sii/giros/multas", detalle=False).json()
+    assert sin["giros"][0]["detalle"] is None
 
 
 def test_giros_multas_solo_rut_de_login(cliente, token, sii):
