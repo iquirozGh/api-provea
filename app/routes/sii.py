@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bhe_emision, bte, dj, f29, giros, honorarios, integral, perfil, rcv, situacion, ventas_diarias
+from services.sii import bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, rcv, situacion, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -54,6 +54,14 @@ class PedidoIntegral(Credencial):
 class PedidoGiros(Credencial):
     anio: int | None = Field(None, ge=2000, le=2100, description="Solo este año; sin él, los últimos `anios`")
     anios: int = Field(7, ge=1, le=7, description="Cuántos años, contando el actual (una consulta por año)")
+
+
+class PedidoDeclaracion(PedidoPeriodo):
+    folio: int | None = Field(None, description="Una declaración en particular (rectificada, anulada…); sin él, la vigente")
+
+
+class PedidoDeclaracionCompleta(PedidoDeclaracion):
+    con_html: bool = Field(False, description="Incluir el HTML del «Formulario Completo» del SII (~80 KB)")
 
 
 class PedidoAnioTributario(Credencial):
@@ -144,6 +152,22 @@ def giros_impuestos(p: PedidoGiros, request: Request):
     """Giros de impuestos (F29/F50) emitidos por el SII: período, folio, emisión, vencimiento, estado,
     saldo, montos (giro, reajustes, intereses y multas), conceptos y eventos. Solo para el RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: integral.giros(s, rut, dv, p.anio, p.anios))
+
+
+@router.post("/f29/declaracion")
+def f29_declaracion(p: PedidoDeclaracionCompleta, request: Request):
+    """F29 declarado del período: folio, código interno, estado, fechas de presentación y envío a Tesorería, y TODOS
+    los códigos declarados (también los internos); con `con_html`, el formulario completo del SII. 404 si no hay
+    declaración. Solo para el RUT de login."""
+    return _extraer(request, p, lambda s, rut, dv: declaracion.declaracion(s, rut, dv, p.periodo, p.folio, p.con_html))
+
+
+@router.post("/f29/pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}})
+def f29_pdf(p: PedidoDeclaracion, request: Request):
+    """PDF oficial del F29 declarado («Formulario Compacto», con el timbre «Recibida y pagada por internet»).
+    No se guarda: se entrega tal cual. 404 si no hay declaración. Solo para el RUT de login."""
+    contenido = _extraer(request, p, lambda s, rut, dv: declaracion.pdf(s, rut, dv, p.periodo, p.folio))
+    return Response(contenido, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/dj/presentadas")

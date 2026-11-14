@@ -40,6 +40,8 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
 | POST | `/v1/sii/giros/impuestos` | `{anio?, anios=7}` → giros de impuestos F29/F50 (GWT `rfiInternet`, una llamada por año): período, folio, formulario/asociado, emisión, vencimiento, estado, `saldo`, montos (giro, reajustes, intereses y multas, total con recargo), conceptos, eventos y detalle con glosas; `con_saldo`, `total_saldo`. Solo RUT de login |
 | POST | `/v1/sii/f29/integral` | `{hasta?, anios=7}` → Consulta Integral del F29 (GWT `sifmConsultaInternet`): por mes, declaración vigente (folio, fecha, con/sin pago) y estado de fiscalización (`O` sin observaciones, `Y`/`I`/`J`/`NFP`/`NFPG` con observaciones, `ND`/`-` debe declarar…) con el texto del SII; `con_observaciones`, `sin_declaracion` (hasta el período vigente). Solo RUT de login |
+| POST | `/v1/sii/f29/declaracion` | `{periodo, folio?, con_html?}` → F29 declarado (vigente o el folio pedido): folio, `cod_int`, estado, tipo de ingreso, fechas de presentación y envío a Tesorería y TODOS los códigos declarados (también internos 8xxx/9xxx) desde el XML de `findDeclaracionesByFolio` (GWT rfi); `con_html` = «Formulario Completo» del SII. 404 `sii_sin_declaracion`. Solo RUT de login |
+| POST | `/v1/sii/f29/pdf` | `{periodo, folio?}` → PDF oficial («Formulario Compacto», timbre «Recibida y pagada por internet»): GET `rfiInternet/formCompacto?folio&rut&form=029&codInt`; el codInt viene en el estado del F29 (`codigo`), si no, de la declaración completa. 404 si no hay declaración. Solo RUT de login |
 | POST | `/v1/sii/dj/presentadas` | `{anio?}` (año tributario; por defecto el vigente) → DJ de renta presentadas y su estado por AT (`anio` y 2 anteriores), app JSON `djconsultarentaui` `getDjIntegralAnual`. Solo RUT de login |
 | POST | `/v1/sii/dj/terceros` | `{anio?}` → información de terceros para el F22 (`getAgenteRetenedor`, periodo `AAAA00`): por código (1879, 1887, 1890, 1948, 29 PPM anual, 39, 303…) título, `columnas` (cabeceras de varios niveles unidas con « · »), `filas` y `valores` {columna: monto}. Solo RUT de login |
 | POST | `/v1/sii/contribuyente/perfil` | Ficha Mi SII (sin período): datos, domicilios, actividades con código, régimen/atributos, representantes, socios (%), documentos autorizados, participaciones en otras sociedades, historial (actividades terminadas con motivo, domicilios eliminados) y trámites; solo RUT de login |
@@ -171,6 +173,11 @@ ContaBach las leía con Selenium porque hablan **GWT-RPC** (no JSON). Ahora van 
   integral igual salvo meses posteriores a la última descarga de ContaBach. ~3 s la integral; ~1,3 s por año de giros.
 - Pruebas: `tests/test_gwt.py` con el JS público real (`tests/fixtures/sii_gwt/*.gz`) y respuestas inventadas
   serializadas por un escritor GWT de prueba.
+- **F29 declarado** (13-nov): pantalla «Consulta de declaraciones» (`rfiInternet/consulta`, misma app GWT `rfi`).
+  `findDeclaracionesByFolio(Long folio, Integer 29)` → FormularioInterno con `declaracionCnEstado.declXmldata` (XML de
+  códigos) y `declaracionHtml` (formulario completo). El PDF es un GET a `formCompacto` con `codInt` (= `codigo` del estado
+  del F29); sin codInt, página de error. `imprimirF29PDF` es el F29 EN BLANCO (no sirve). El conversor de respuestas GWT
+  (`gwt._a_json`) une textos partidos `"…"+"…"` y respeta comillas simples dentro de textos (HTML).
 - Por explorar en la misma app: `ConsultarDDJJService` («Consulta Integral DDJJ») → declaraciones juradas.
 
 ## DJ de renta (`djconsultarentaui`) — 2026-11-13

@@ -314,11 +314,46 @@ def _tokens(texto: str) -> list:
         raise ErrorGWT("El SII respondió con una excepción GWT.")
     if not texto.startswith("//OK"):
         raise ErrorGWT("Respuesta GWT inesperada.")
-    cuerpo = texto[4:].replace("].concat([", ",")
-    # Los largos vienen entre comillas simples; los textos de la tabla con comillas dobles y escapes \xNN.
-    cuerpo = re.sub(r"'([A-Za-z0-9$_]*)'", r'"\1"', cuerpo)
-    cuerpo = re.sub(r"\\x([0-9A-Fa-f]{2})", r"\\u00\1", cuerpo)
-    return json.loads(cuerpo)
+    return json.loads(_a_json(texto[4:].replace("].concat([", ",")))
+
+
+def _a_json(js: str) -> str:
+    """Literal JS de GWT → JSON. Fuera de los textos, los largos van entre comillas simples ('EiRcA'); dentro de los
+    textos (comillas dobles) hay escapes \\xNN y \\' que JSON no acepta. Se recorre carácter a carácter para no tocar
+    comillas simples que son parte de un texto (HTML con atributos 'x')."""
+    salida, i, n = [], 0, len(js)
+    while i < n:
+        c = js[i]
+        if c == '"':                                       # texto: copiar hasta la comilla de cierre, arreglando escapes
+            salida.append(c)
+            i += 1
+            while i < n:
+                if js[i] == '"':
+                    if js[i + 1:i + 3] == '+"':            # GWT parte los textos largos: "…"+"…"
+                        i += 3
+                        continue
+                    break
+                if js[i] == "\\" and i + 1 < n:
+                    s = js[i + 1]
+                    if s == "x" and i + 3 < n:
+                        salida.append("\\u00" + js[i + 2:i + 4])
+                        i += 4
+                        continue
+                    salida.append("'" if s == "'" else js[i:i + 2])
+                    i += 2
+                    continue
+                salida.append(js[i])
+                i += 1
+            salida.append('"')
+            i += 1
+        elif c == "'":                                     # largo GWT entre comillas simples
+            fin = js.index("'", i + 1)
+            salida.append('"' + js[i + 1:fin] + '"')
+            i = fin + 1
+        else:
+            salida.append(c)
+            i += 1
+    return "".join(salida)
 
 
 _COLECCIONES = ("java.util.ArrayList/", "java.util.LinkedList/", "java.util.Vector/", "java.util.HashSet/",
