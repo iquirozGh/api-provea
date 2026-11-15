@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, rcv, situacion, ventas_diarias
+from services.sii import bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, peticiones, rcv, situacion, ventas_diarias
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -24,6 +24,7 @@ class Credencial(BaseModel):
     rut_login: str = Field(description="RUT con el que se entra al SII (ej. 16.458.204-3)")
     clave: SecretStr = Field(description="Clave tributaria. No se guarda ni se registra.")
     rut: str | None = Field(None, description="RUT a consultar, si es distinto del de login")
+    forzar_login: bool = Field(False, description="Intento manual: se salta el freno de 24 h de la clave (no el del RUT)")
 
     @field_validator("rut_login", "rut")
     @classmethod
@@ -40,6 +41,10 @@ class PedidoPeriodo(Credencial):
 
 class PedidoDetalle(PedidoPeriodo):
     operacion: Literal["compras", "ventas"] = Field(description="Qué libro traer documento por documento")
+    tipos: list[int] | None = Field(None, max_length=30, description="Solo estos tipos de documento (p. ej. [56, 61]); sin esto, todos")
+    estados: list[Literal["REGISTRO", "PENDIENTE", "NO_INCLUIR", "RECLAMADO"]] | None = Field(
+        None, max_length=4, description="Solo compras: estados del RCV a traer (por defecto REGISTRO); cada documento lleva su estado")
+    desglose: bool = Field(True, description="Detalle de otros impuestos por documento (una consulta más por documento)")
 
 
 class PedidoAnio(Credencial):
@@ -80,7 +85,7 @@ class PedidoAccesos(Credencial):
 def _extraer(request: Request, p: Credencial, fn: Callable[[SesionSII, str, str], dict]) -> dict:
     rut, dv = separar_rut(p.rut or p.rut_login)
     resultado, reusada = gestor.ejecutar(p.rut_login, p.clave.get_secret_value(),
-                                         lambda s: fn(s, rut, dv))
+                                         lambda s: fn(s, rut, dv), forzar=p.forzar_login)
     request.state.sesion_reusada = reusada
     return resultado
 
@@ -128,7 +133,7 @@ def rcv_detalle(p: PedidoDetalle, request: Request):
     Las boletas no tienen detalle (ver /ventas-diarias). Si hay demasiados documentos el SII
     exige descarga diferida (error sii_consulta_diferida)."""
     operacion = "COMPRA" if p.operacion == "compras" else "VENTA"
-    return _extraer(request, p, lambda s, rut, dv: rcv.detalle(s, rut, dv, p.periodo, operacion))
+    return _extraer(request, p, lambda s, rut, dv: rcv.detalle(s, rut, dv, p.periodo, operacion, p.tipos, p.estados, p.desglose))
 
 
 @router.post("/ventas-diarias")
@@ -158,6 +163,14 @@ def giros_impuestos(p: PedidoGiros, request: Request):
     """Giros de impuestos (F29/F50) emitidos por el SII: período, folio, emisión, vencimiento, estado,
     saldo, montos (giro, reajustes, intereses y multas), conceptos y eventos. Solo para el RUT de login."""
     return _extraer(request, p, lambda s, rut, dv: integral.giros(s, rut, dv, p.anio, p.anios))
+
+
+@router.post("/peticiones")
+def peticiones_administrativas(p: Credencial, request: Request):
+    """Peticiones Administrativas del contribuyente (Sistema de Peticiones Administrativas del SII): folio, materia,
+    texto de la solicitud, estado actual, funcionario asignado e historial de estados, más el catálogo de estados.
+    Solo para el RUT de login. Solo lectura: no crea, retira ni modifica peticiones."""
+    return _extraer(request, p, lambda s, rut, dv: peticiones.peticiones(s, rut, dv))
 
 
 @router.post("/f29/declaracion")

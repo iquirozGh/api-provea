@@ -1,0 +1,1 @@
+function sispadinternet(){var strongName;strongName='0C118C693AE40614E4953F046E52C687';}

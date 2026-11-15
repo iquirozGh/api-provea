@@ -29,7 +29,7 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | GET | `/salud` | Estado del servicio (única ruta visible desde afuera) |
 | GET | `/v1/yo` | Quién soy según mi token |
 | GET | `/v1/estado` | Tablero: sesiones en caché, vigía, uso 24 h por ruta (sin RUT) |
-| POST | `/v1/sii/rcv/resumen` | RCV del período `{rut_login, clave, rut?, periodo:"AAAAMM"}` → ventas/compras: detalle tal cual el SII (+`signo`) y totales netos (NC 60/61/112 restan) |
+| POST | `/v1/sii/rcv/resumen` | RCV del período `{rut_login, clave, rut?, periodo:"AAAAMM"}` → ventas/compras: detalle tal cual el SII (+`signo`) y totales netos (NC 60/61/112 restan), + `compras_pendientes` (pestaña Pendientes: compras sin aceptar; `null` si el SII no la entrega, nunca hace fallar el resumen) |
 | POST | `/v1/sii/f29/estado` | F29 del período → `declarado`, `vigente` (Vigente manda; si no, la más reciente) e `historial` |
 | POST | `/v1/sii/honorarios/emitidas` | BHE emitidas del mes (contraparte = receptor) + totales sin anuladas; `retencion_emisor` = retención que paga el propio emisor (la que obliga al F29) |
 | POST | `/v1/sii/honorarios/recibidas` | BHE recibidas del mes (contraparte = emisor) + totales sin anuladas |
@@ -38,6 +38,7 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/rcv/detalle` | `+operacion: compras\|ventas` → documento por documento con `otros_impuestos`; `solo_resumen` = tipos sin detalle (boletas); totales netos |
 | POST | `/v1/sii/ventas-diarias` | Boletas (35/38/39/41) y comprobantes de pago (48) por día, por tipo y del mes |
 | POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
+| POST | `/v1/sii/peticiones` | Peticiones Administrativas (GWT v5 `sispadinternet`): folio, materia, texto, estado, funcionario, historial + catálogo de estados; solo RUT de login; SOLO LECTURA |
 | POST | `/v1/sii/giros/impuestos` | `{anio?, anios=7}` → giros de impuestos F29/F50 (GWT `rfiInternet`, una llamada por año): período, folio, formulario/asociado, emisión, vencimiento, estado, `saldo`, montos (giro, reajustes, intereses y multas, total con recargo), conceptos, eventos y detalle con glosas; `con_saldo`, `total_saldo`. Solo RUT de login |
 | POST | `/v1/sii/f29/integral` | `{hasta?, anios=7}` → Consulta Integral del F29 (GWT `sifmConsultaInternet`): por mes, declaración vigente (folio, fecha, con/sin pago) y estado de fiscalización (`O` sin observaciones, `Y`/`I`/`J`/`NFP`/`NFPG` con observaciones, `ND`/`-` debe declarar…) con el texto del SII; `con_observaciones`, `sin_declaracion` (hasta el período vigente). Solo RUT de login |
 | POST | `/v1/sii/f29/declaracion` | `{periodo, folio?, con_html?}` → F29 declarado (vigente o el folio pedido): folio, `cod_int`, estado, tipo de ingreso, fechas de presentación y envío a Tesorería y TODOS los códigos declarados (también internos 8xxx/9xxx) desde el XML de `findDeclaracionesByFolio` (GWT rfi); `con_html` = «Formulario Completo» del SII. 404 `sii_sin_declaracion`. Solo RUT de login |
@@ -179,6 +180,24 @@ ContaBach las leía con Selenium porque hablan **GWT-RPC** (no JSON). Ahora van 
   del F29); sin codInt, página de error. `imprimirF29PDF` es el F29 EN BLANCO (no sirve). El conversor de respuestas GWT
   (`gwt._a_json`) une textos partidos `"…"+"…"` y respeta comillas simples dentro de textos (HTML).
 - Por explorar en la misma app: `ConsultarDDJJService` («Consulta Integral DDJJ») → declaraciones juradas.
+
+## Peticiones Administrativas (`sispadinternet`, GWT versión 5) — 2026-11-14
+
+`POST /v1/sii/peticiones` (`services/sii/peticiones.py` sobre `services/sii/gwt5.py`): las peticiones del RUT de login
+(folio, materia, texto, estado actual, funcionario, historial) + catálogo de 21 estados. App GWT ANTIGUA, distinta de
+las de `gwt.py`: **protocolo «5|0|…»** (con «7» todo responde IncompatibleRemoteServiceException); **hasta el
+nocache.js y las permutaciones `.cache.html` exigen sesión** (sin ella, 302 a AUT2000); los proxies no usan
+`.call(this,…)` sino `zl(a,$moduleBase,<política>,<serializador>)` → se conocen 5 políticas pero no a qué servicio
+va cada una: `Modulo5.llamar` las prueba con la primera llamada de LECTURA y recuerda la que sirve (una ajena responde
+Incompatible o 500, sin efecto). Clases: tabla `m5[firma]=[crear,leer,escribir]`, lecturas EN LÍNEA
+(`U1b(a,a.b[--a.a])` texto, `MIb(G1b(a),N)` objeto, `[a.b[--a.a],a.b[--a.a]]` largo, `!!a.b[--a.a]` bool) y nombres
+reales desde el toString (`"PeticionTo [petcId=" + this.g + …`); las clases de funcionario (siger2) no tienen toString:
+posiciones fijas en `_funcionario`. `decodificar` exige consumir la respuesta entera (si sobra algo, ErrorGWT5).
+Trampas: la última instrucción de cada función minificada NO lleva «;» (se perdía el último campo), y una clase sin
+campos propios solo llama al padre (`X(a,b)` sin «;»). **SOLO LECTURA**: `LECTURA` = peticionesUsuario y allEstados;
+NUNCA agregarPeticion, retirarPeticion, generaPeticionAtravesBorrador, borrarBorrador, borrarArchivosServidor,
+updateBorradorInternet, updateCompletarAntecedentesInternet (las pruebas fallan si se llaman). Fixtures:
+`tests/fixtures/sii_gwt5` = JS real de la app + respuestas reales ANONIMIZADAS. Validado con 77.797.991-4 (test).
 
 ## DJ de renta (`djconsultarentaui`) — 2026-11-13
 
