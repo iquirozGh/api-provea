@@ -116,3 +116,41 @@ def test_bitacora_anota_el_error(cliente, token, sii):
     _pedir(cliente, token, clave="mala")
     fila = _ultima_auditoria()
     assert fila["codigo"] == 422 and fila["error"] == "sii_login_rechazado"
+
+
+# ── Tipos de falla de login ──────────────────────────────────────────
+def _retroceder_fallos(minutos):
+    con = conectar()
+    try:
+        con.execute("UPDATE tb_login_fallido SET at = datetime(at, ?)", (f"-{minutos} minutes",))
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_falla_dudosa_se_puede_reintentar_mas_tarde(cliente, token, sii):
+    sii.pagina_rechazo = "<html><title>Error</title><p>Servicio no disponible, intente más tarde</p></html>"
+    r = _pedir(cliente, token, clave="cualquiera")
+    assert r.status_code == 502 and r.json()["error"] == "sii_login_incierto"
+    assert "Servicio no disponible" in r.json()["mensaje"]
+    r = _pedir(cliente, token, clave="cualquiera")                   # al tiro: freno corto
+    assert r.status_code == 423 and sii.logins == 1
+    _retroceder_fallos(51)
+    assert _pedir(cliente, token, clave="cualquiera").json()["error"] == "sii_login_incierto"
+    assert sii.logins == 2
+
+
+def test_clave_bloqueada_no_se_reintenta(cliente, token, sii):
+    sii.pagina_rechazo = "<html><p>Su clave se encuentra bloqueada</p></html>"
+    r = _pedir(cliente, token, clave="mala")
+    assert r.status_code == 422 and r.json()["error"] == "sii_login_bloqueado"
+    _retroceder_fallos(120)
+    assert _pedir(cliente, token, clave="mala").status_code == 423 and sii.logins == 1
+
+
+def test_intento_forzado_se_salta_el_freno_de_la_clave(cliente, token, sii):
+    assert _pedir(cliente, token, clave="mala").status_code == 422
+    assert _pedir(cliente, token, clave="mala").status_code == 423      # frenada: el SII no lo ve
+    r = cliente.post("/v1/sii/rcv/resumen", json={"rut_login": "16.458.204-3", "clave": "mala", "periodo": "202609",
+                                                  "forzar_login": True}, headers={"Authorization": f"Bearer {token}"})
+    assert r.json()["error"] == "sii_login_rechazado" and sii.logins == 2   # intento manual forzado: sí llega al SII

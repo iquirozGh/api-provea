@@ -96,16 +96,18 @@ def _consultar(s: SesionSII, metodo: str, data: dict, rut: str, dv: str) -> list
     raise ErrorSII(f"El RCV respondió código {cod}: {est.get('msgeRespuesta') or 'sin detalle'}")
 
 
-def _operacion(s: SesionSII, rut: str, dv: str, periodo: str, operacion: str) -> list[dict]:
+def _operacion(s: SesionSII, rut: str, dv: str, periodo: str, operacion: str, estado: str = "REGISTRO") -> list[dict]:
     datos = _consultar(s, "getResumen", {"rutEmisor": rut, "dvEmisor": dv, "ptributario": periodo,
-                                         "estadoContab": "REGISTRO", "operacion": operacion,
+                                         "estadoContab": estado, "operacion": operacion,
                                          "busquedaInicial": True}, rut, dv)
     return [_fila(i) for i in datos]
 
 
 def resumen(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
     """periodo = 'AAAAMM'. Ventas y compras: detalle tal como lo informa el SII
-    (montos positivos + `signo`) y totales netos (notas de crédito restando)."""
+    (montos positivos + `signo`) y totales netos (notas de crédito restando).
+    `compras_pendientes`: compras recibidas aún sin aceptar (pestaña «Pendientes» del RCV; no están en el registro
+    ni en la propuesta del F29). None si el SII no la entregó: nunca hace fallar el resumen."""
     salida = {"rut": f"{rut}-{dv}", "periodo": periodo}
     for operacion, clave in (("VENTA", "ventas"), ("COMPRA", "compras")):
         filas = _operacion(s, rut, dv, periodo, operacion)
@@ -113,6 +115,13 @@ def resumen(s: SesionSII, rut: str, dv: str, periodo: str) -> dict:
             "detalle": filas,
             "totales": _totales(filas),
         }
+    try:
+        filas = _operacion(s, rut, dv, periodo, "COMPRA", "PENDIENTE")
+        salida["compras_pendientes"] = {"detalle": filas, "totales": _totales(filas)}
+    except SesionExpirada:
+        raise
+    except ErrorSII:
+        salida["compras_pendientes"] = None
     return salida
 
 
@@ -173,33 +182,55 @@ def _documento(d: dict, tipo: int) -> dict:
     }
 
 
-def detalle(s: SesionSII, rut: str, dv: str, periodo: str, operacion: str) -> dict:
-    """operacion = 'COMPRA' | 'VENTA'. Documento por documento (con el desglose de otros
-    impuestos), solo de los tipos con movimiento según el resumen."""
-    filas = _operacion(s, rut, dv, periodo, operacion)
+ESTADOS_COMPRA = ("REGISTRO", "PENDIENTE", "NO_INCLUIR", "RECLAMADO")
+
+
+def detalle(s: SesionSII, rut: str, dv: str, periodo: str, operacion: str, tipos: list[int] | None = None,
+            estados: list[str] | None = None, desglose: bool = True) -> dict:
+    """operacion = 'COMPRA' | 'VENTA'. Documento por documento, solo de los tipos con movimiento según el resumen
+    de cada estado. `tipos`: solo esos. `estados` (solo compras; por defecto REGISTRO): cada documento lleva su
+    `estado`; un estado que el SII no entrega queda en `errores` sin cortar los demás. `desglose`: pedir el detalle de
+    otros impuestos documento por documento (una consulta más por documento que los tenga)."""
     metodo, propios = _DETALLE[operacion]
-    documentos = []
-    for f in filas:
-        if not f["documentos"] or f["tipo_doc"] in TIPOS_SOLO_RESUMEN:
-            continue
-        datos = _consultar(s, metodo, {"rutEmisor": rut, "dvEmisor": dv, "ptributario": periodo,
-                                       "codTipoDoc": str(f["tipo_doc"]), "tokenRecaptcha": "t-o-k-e-n-web",
-                                       **propios}, rut, dv)
-        for d in datos:
-            doc = _documento(d, f["tipo_doc"])
-            if doc["otros_impuestos_total"] and doc["id_sii"]:
-                otros = _consultar(s, "getOtrosImpuestos", {"detCodigo": doc["id_sii"], "rutEmisor": rut}, rut, dv)
-                doc["otros_impuestos"] = [{"codigo": o.get("dtoiOtimCod"), "tasa": o.get("dtoiTasaImp"),
-                                           "monto": o.get("dtoiMntImp") or 0} for o in otros]
-            documentos.append(doc)
+    if operacion != "COMPRA":
+        estados = ["REGISTRO"]
+    documentos, solo_resumen, errores = [], [], {}
+    for estado in estados or ["REGISTRO"]:
+        try:
+            filas = _operacion(s, rut, dv, periodo, operacion, estado)
+            for f in filas:
+                if not f["documentos"] or (tipos and f["tipo_doc"] not in tipos):
+                    continue
+                if f["tipo_doc"] in TIPOS_SOLO_RESUMEN:
+                    if estado == "REGISTRO":
+                        solo_resumen.append({"tipo_doc": f["tipo_doc"], "nombre": f["nombre"], "documentos": f["documentos"]})
+                    continue
+                parametros = {"rutEmisor": rut, "dvEmisor": dv, "ptributario": periodo, "codTipoDoc": str(f["tipo_doc"]),
+                              "tokenRecaptcha": "t-o-k-e-n-web", **propios}
+                if operacion == "COMPRA":
+                    parametros["estadoContab"] = estado
+                for d in _consultar(s, metodo, parametros, rut, dv):
+                    doc = _documento(d, f["tipo_doc"]) | {"estado": estado}
+                    if desglose and doc["otros_impuestos_total"] and doc["id_sii"]:
+                        otros = _consultar(s, "getOtrosImpuestos", {"detCodigo": doc["id_sii"], "rutEmisor": rut}, rut, dv)
+                        doc["otros_impuestos"] = [{"codigo": o.get("dtoiOtimCod"), "tasa": o.get("dtoiTasaImp"),
+                                                   "monto": o.get("dtoiMntImp") or 0} for o in otros]
+                    documentos.append(doc)
+        except SesionExpirada:
+            raise
+        except ErrorSII as exc:
+            if estado == "REGISTRO":
+                raise                                   # el registro es lo esencial: su error manda
+            errores[estado] = str(exc)
+    registro = [d for d in documentos if d["estado"] == "REGISTRO"]
     return {
         "rut": f"{rut}-{dv}",
         "periodo": periodo,
         "operacion": operacion,
         "documentos": documentos,
         # Lo que el RCV solo informa en totales (ver resumen / ventas diarias).
-        "solo_resumen": [{"tipo_doc": f["tipo_doc"], "nombre": f["nombre"], "documentos": f["documentos"]}
-                         for f in filas if f["tipo_doc"] in TIPOS_SOLO_RESUMEN],
-        "totales": {"documentos": len(documentos),
-                    **{k: sum(d[k] * d["signo"] for d in documentos) for k in _MONTOS_DETALLE}},
+        "solo_resumen": solo_resumen,
+        "errores": errores,
+        "totales": {"documentos": len(registro),
+                    **{k: sum(d[k] * d["signo"] for d in registro) for k in _MONTOS_DETALLE}},
     }

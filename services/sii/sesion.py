@@ -6,6 +6,7 @@ Uso:
 
 La clave se usa solo para el POST de login y no se guarda en el objeto.
 """
+import re
 import threading
 import time
 
@@ -39,7 +40,50 @@ class ErrorSII(Exception):
 
 
 class LoginRechazado(ErrorSII):
+    """El SII dijo explícitamente que el RUT o la clave no son correctos: no reintentar (lo bloquearía)."""
     codigo = "sii_login_rechazado"
+
+
+class LoginBloqueado(LoginRechazado):
+    """El SII dijo que la clave está bloqueada: no reintentar; el contribuyente debe desbloquearla."""
+    codigo = "sii_login_bloqueado"
+
+
+class LoginIncierto(ErrorSII):
+    """El SII no entregó la sesión, pero tampoco dijo que la clave fuera incorrecta (falla pasajera, página de error,
+    control anti-robot…). Se puede reintentar más tarde, con moderación."""
+    codigo = "sii_login_incierto"
+
+
+_PATRON_BLOQUEO = re.compile(r"bloquead", re.I)
+_PATRON_CLAVE_MALA = re.compile(
+    r"(clave|contrase.a)[^<]{0,60}(incorrect|inv.lid|err.ne|no (es|son) (v.lid|correct))"
+    r"|(incorrect|inv.lid|err.ne)[^<]{0,40}(clave|contrase.a)"
+    r"|(rut|clave)[^<]{0,40}no coincide", re.I)
+
+
+def resumen_pagina(html: str, largo: int = 180) -> str:
+    """Título + texto visible de una página, corto (para diagnosticar; nunca trae la clave)."""
+    titulo = re.search(r"<title[^>]*>(.*?)</title>", html or "", re.I | re.S)
+    cuerpo = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html or "", flags=re.I | re.S)
+    texto = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", cuerpo)).strip()
+    partes = [titulo.group(1).strip() if titulo else "", texto]
+    return " · ".join(p for p in partes if p)[:largo]
+
+
+def clasificar_rechazo(r: httpx.Response) -> ErrorSII:
+    """Sin sesión tras el login: ¿clave incorrecta, bloqueada o falla dudosa? Solo es «incorrecta» si el SII lo dice."""
+    try:
+        html = r.text
+    except Exception:  # noqa: BLE001  (cuerpo ilegible)
+        html = ""
+    resumen = resumen_pagina(html)
+    if _PATRON_BLOQUEO.search(html):
+        return LoginBloqueado(f"El SII informa la clave bloqueada. El SII dijo: «{resumen}»")
+    if _PATRON_CLAVE_MALA.search(html):
+        return LoginRechazado(f"El SII no aceptó el RUT y clave. El SII dijo: «{resumen}»")
+    return LoginIncierto(f"El SII no entregó la sesión ni dijo que la clave fuera incorrecta (HTTP {r.status_code}). "
+                         f"Respuesta: «{resumen or 'vacía'}»")
 
 
 class SinAutorizacion(ErrorSII):
@@ -118,7 +162,7 @@ class SesionSII:
                               event_hooks={"request": [_respetar_ritmo]})
         try:
             client.get(LOGIN_PAGE)
-            client.post(LOGIN_POST,
+            respuesta = client.post(LOGIN_POST,
                         data={"rut": cuerpo, "dv": dv, "referencia": REFERENCIA, "411": "",
                               "rutcntr": f"{cuerpo}-{dv}", "clave": clave},
                         headers={"Referer": LOGIN_PAGE, "Origin": "https://zeusr.sii.cl"})
@@ -128,7 +172,7 @@ class SesionSII:
         sesion = cls(client, cuerpo, dv)
         if not sesion.conversation_id:
             client.close()
-            raise LoginRechazado("El SII no aceptó el RUT y clave.")
+            raise clasificar_rechazo(respuesta)
         return sesion
 
     def cerrar(self) -> None:

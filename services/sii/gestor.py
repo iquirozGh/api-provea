@@ -20,10 +20,11 @@ from typing import Any
 from app import config
 from app.database import conectar
 from services.sii.rut import separar_rut
-from services.sii.sesion import FrenoLogin, LimiteSII, LoginRechazado, SesionExpirada, SesionSII
+from services.sii.sesion import FrenoLogin, LimiteSII, LoginIncierto, LoginRechazado, SesionExpirada, SesionSII
 
 TTL = 600                     # segundos que se reutiliza una sesión
 HORAS_CLAVE_RECHAZADA = 24
+MIN_LOGIN_INCIERTO = 50     # tras una falla dudosa, esa clave espera 50 min (los reintentos van a +1 h, +3 h, +6 h)
 FALLOS_POR_RUT = 2            # rechazos en VENTANA_RUT_MIN que pausan el RUT
 VENTANA_RUT_MIN = 60
 LOGINS_POR_MINUTO = 10
@@ -54,7 +55,7 @@ class Gestor:
     def _llave(rut: str, clave: str) -> str:
         return hmac.new(config.SECRET_KEY.encode(), f"{rut}\0{clave}".encode(), hashlib.sha256).hexdigest()
 
-    def ejecutar(self, rut_login: str, clave: str, fn: Callable[[SesionSII], Any]) -> tuple[Any, bool]:
+    def ejecutar(self, rut_login: str, clave: str, fn: Callable[[SesionSII], Any], forzar: bool = False) -> tuple[Any, bool]:
         """Corre fn(sesion) con una sesión válida. Devuelve (resultado, sesión_reutilizada)."""
         cuerpo, dv = separar_rut(rut_login)
         rut = f"{cuerpo}-{dv}"
@@ -67,7 +68,7 @@ class Gestor:
         with entrada.lock:
             reusada = entrada.vigente()
             if not reusada:
-                self._login(entrada, rut, clave, llave)
+                self._login(entrada, rut, clave, llave, forzar)
             try:
                 return fn(entrada.sesion), reusada
             except SesionExpirada:
@@ -76,14 +77,18 @@ class Gestor:
                 self._login(entrada, rut, clave, llave)
                 return fn(entrada.sesion), False
 
-    def _login(self, entrada: _Entrada, rut: str, clave: str, llave: str) -> None:
+    def _login(self, entrada: _Entrada, rut: str, clave: str, llave: str, forzar: bool = False) -> None:
+        """`forzar`: un intento manual pedido por el usuario; se salta el freno de la clave (no el del RUT)."""
         entrada.descartar()
-        self._revisar_frenos(rut, llave)
+        self._revisar_frenos(rut, llave, forzar)
         self._tomar_cupo()
         try:
             entrada.sesion = SesionSII.iniciar(rut, clave)
-        except LoginRechazado:
-            self._registrar_fallo(rut, llave)
+        except LoginRechazado as exc:
+            self._registrar_fallo(rut, llave, "bloqueada" if exc.codigo == "sii_login_bloqueado" else "rechazada")
+            raise
+        except LoginIncierto:
+            self._registrar_fallo(rut, llave, "incierta")
             raise
         entrada.creada = time.monotonic()
         con = conectar()
@@ -93,12 +98,16 @@ class Gestor:
         finally:
             con.close()
 
-    def _revisar_frenos(self, rut: str, llave: str) -> None:
+    def _revisar_frenos(self, rut: str, llave: str, forzar: bool = False) -> None:
         con = conectar()
         try:
-            ya = con.execute(
-                "SELECT 1 FROM tb_login_fallido WHERE llave = ? "
-                "AND at > datetime('now','localtime', ?)", (llave, f"-{HORAS_CLAVE_RECHAZADA} hours")).fetchone()
+            ya = None if forzar else con.execute(
+                "SELECT tipo FROM tb_login_fallido WHERE llave = ? AND ((tipo IN ('rechazada', 'bloqueada') "
+                "AND at > datetime('now','localtime', ?)) OR (tipo = 'incierta' AND at > datetime('now','localtime', ?))) "
+                "ORDER BY at DESC LIMIT 1", (llave, f"-{HORAS_CLAVE_RECHAZADA} hours", f"-{MIN_LOGIN_INCIERTO} minutes")).fetchone()
+            if ya and ya[0] == "incierta":
+                raise FrenoLogin(f"El último login de esta clave falló sin causa clara: se espera {MIN_LOGIN_INCIERTO} minutos "
+                                 "antes de reintentar.")
             if ya:
                 raise FrenoLogin("El SII ya rechazó esta clave. Actualízala antes de reintentar "
                                  "(no se reintenta para que el SII no la bloquee).")
@@ -111,10 +120,10 @@ class Gestor:
         finally:
             con.close()
 
-    def _registrar_fallo(self, rut: str, llave: str) -> None:
+    def _registrar_fallo(self, rut: str, llave: str, tipo: str = "rechazada") -> None:
         con = conectar()
         try:
-            con.execute("INSERT INTO tb_login_fallido (rut, llave) VALUES (?, ?)", (rut, llave))
+            con.execute("INSERT INTO tb_login_fallido (rut, llave, tipo) VALUES (?, ?, ?)", (rut, llave, tipo))
             con.commit()
         finally:
             con.close()

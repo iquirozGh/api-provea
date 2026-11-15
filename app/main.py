@@ -11,7 +11,7 @@ from app.routes import indicadores, sii, v1
 from app.security import TokenInvalido
 from services.sii.bhe_emision import BorradorDistinto, DatosInvalidos, ResultadoIncierto
 from services.sii.declaracion import SinDeclaracion
-from services.sii.sesion import (ConsultaDiferida, ErrorSII, FrenoLogin, LimiteSII, LoginRechazado,
+from services.sii.sesion import (ConsultaDiferida, ErrorSII, FrenoLogin, LimiteSII, LoginBloqueado, LoginIncierto, LoginRechazado,
                                  SIINoDisponible, SinAutorizacion)
 
 # Swagger (/docs) queda disponible, pero fuera de dev solo se alcanza desde el VPS
@@ -39,7 +39,7 @@ async def _validacion(request: Request, exc: RequestValidationError):
     return JSONResponse({"error": "pedido_invalido", "detalle": errores}, status_code=422)
 
 
-_HTTP_POR_ERROR_SII = {SinDeclaracion: 404, DatosInvalidos: 422, BorradorDistinto: 409, ResultadoIncierto: 504, LoginRechazado: 422, SinAutorizacion: 403, SIINoDisponible: 502,
+_HTTP_POR_ERROR_SII = {SinDeclaracion: 404, DatosInvalidos: 422, BorradorDistinto: 409, ResultadoIncierto: 504, LoginRechazado: 422, LoginBloqueado: 422, LoginIncierto: 502, SinAutorizacion: 403, SIINoDisponible: 502,
                        FrenoLogin: 423, LimiteSII: 429, ConsultaDiferida: 422}
 
 
