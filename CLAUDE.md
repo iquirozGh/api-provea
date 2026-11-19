@@ -52,6 +52,7 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/bhe/borrador` | Borrador REAL de una boleta de honorarios (NO emite): `modalidad` autorizado (TMBEUS, a nombre del autorizador) o normal (TMBECN, a nombre de quien entra) → emisor, receptor, ítems, bruto/retención/líquido |
 | POST | `/v1/sii/bhe/emitir` | EMITE (irreversible) solo si el borrador trae el receptor y `bruto_esperado`; exige `confirmo_emision: true`; nunca reintenta tras el envío final (falla → `bhe_resultado_incierto`). El formulario final se arma con los `CampoOculto` del propio borrador |
 | POST | `/v1/sii/bhe/pdf` | PDF de una boleta por `codigo_barras`, con la sesión del EMISOR |
+| POST | `/v1/sii/rcv/tipo-compra` | **ESCRIBE**: cambia el tipo de compra `{periodo, documentos:[{tipo_doc, folio, rut_contraparte}]≤50, tipo_compra 1-7, confirmo_cambio: true}` (1 Del Giro · 2 Supermercados · 3 Bienes Raíces · 4 Activo Fijo · 5 IVA Uso Común · 6 IVA no Recuperable · 7 No Corresp. Incluir). App `complementoscvui` (`obtieneDetalleDocumento` → `cambiaTipoCompra`, `conversationId` = cookie TOKEN); relee cada documento antes (idempotente) → `cambiado`/`sin_cambio`/`rechazado`/`no_encontrado`/`incierto` por documento. Lista cerrada de métodos en `services/sii/rcv_acciones.py` |
 
 Cuerpo: `{rut_login, clave, rut?, periodo}` (giros y perfil sin `periodo`). La sesión del SII la
 administra `services/sii/gestor.py` (ver "Operación").

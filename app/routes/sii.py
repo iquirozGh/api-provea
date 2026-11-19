@@ -12,7 +12,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, peticiones, rcv, situacion, ventas_diarias
+from services.sii import (bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, peticiones, rcv, rcv_acciones, situacion,
+                          ventas_diarias)
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
 from services.sii.sesion import SesionSII
@@ -296,3 +297,31 @@ def bhe_pdf(p: PedidoPdfBHE, request: Request):
     contenido, reusada = gestor.ejecutar(p.rut_login, p.clave.get_secret_value(), lambda s: bhe_emision.pdf(s, p.codigo_barras))
     request.state.sesion_reusada = reusada
     return Response(contenido, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+# ── RCV: acciones que escriben en el SII (excepción a la regla de solo lectura) ──
+class DocumentoCompra(BaseModel):
+    tipo_doc: int = Field(ge=1, le=999)
+    folio: int = Field(ge=1)
+    rut_contraparte: str = Field(max_length=20, description="RUT del proveedor (emisor del documento)")
+
+    @field_validator("rut_contraparte")
+    @classmethod
+    def _rut(cls, v: str) -> str:
+        cuerpo, dv = separar_rut(v)
+        return f"{cuerpo}-{dv}"
+
+
+class PedidoTipoCompra(PedidoPeriodo):
+    documentos: list[DocumentoCompra] = Field(min_length=1, max_length=50)
+    tipo_compra: int = Field(ge=1, le=7, description="1 Del Giro · 2 Supermercados · 3 Bienes Raíces · 4 Activo Fijo · "
+                                                    "5 IVA Uso Común · 6 IVA no Recuperable · 7 No Corresp. Incluir")
+    confirmo_cambio: Literal[True] = Field(description="Debe ser true: modifica el RCV (y la propuesta del F29)")
+
+
+@router.post("/rcv/tipo-compra")
+def rcv_tipo_compra(p: PedidoTipoCompra, request: Request):
+    """CAMBIA el tipo de compra de documentos del registro de compras (uno por uno; relee antes de cambiar).
+    Resultado por documento: cambiado | sin_cambio | rechazado | no_encontrado | incierto."""
+    docs = [d.model_dump() for d in p.documentos]
+    return _extraer(request, p, lambda s, rut, dv: rcv_acciones.cambiar_tipo_compra(s, rut, dv, p.periodo, docs, p.tipo_compra))
