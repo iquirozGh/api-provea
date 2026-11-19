@@ -325,3 +325,17 @@ def rcv_tipo_compra(p: PedidoTipoCompra, request: Request):
     Resultado por documento: cambiado | sin_cambio | rechazado | no_encontrado | incierto."""
     docs = [d.model_dump() for d in p.documentos]
     return _extraer(request, p, lambda s, rut, dv: rcv_acciones.cambiar_tipo_compra(s, rut, dv, p.periodo, docs, p.tipo_compra))
+
+
+class PedidoAceptar(PedidoPeriodo):
+    documentos: list[DocumentoCompra] = Field(min_length=1, max_length=25)
+    evento: Literal["ERM"] = Field("ERM", description="ERM = acuse de recibo de mercaderías y servicios (Ley 19.983)")
+    confirmo_aceptacion: Literal[True] = Field(description="Debe ser true: la aceptación es IRREVERSIBLE")
+
+
+@router.post("/rcv/aceptar")
+def rcv_aceptar(p: PedidoAceptar, request: Request):
+    """ACEPTA compras pendientes (acuse de recibo, irreversible; ≤25). Lee «Pendientes» antes y después para confirmar.
+    Resultado por documento: aceptado | no_pendiente | rechazado | incierto."""
+    docs = [d.model_dump() for d in p.documentos]
+    return _extraer(request, p, lambda s, rut, dv: rcv_acciones.aceptar_pendientes(s, rut, dv, p.periodo, docs, p.evento))

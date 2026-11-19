@@ -5,8 +5,15 @@ actuar, así un reintento (p. ej. tras renovar la sesión) no repite un cambio y
 
   · Cambio de tipo de compra (app `complementoscvui`, «Modificar tipo compra» del RCV): Del Giro, Supermercados,
     Bienes Raíces, Activo Fijo, IVA Uso Común, IVA no Recuperable o No Corresponde Incluir. Se puede volver a cambiar.
+  · Aceptar compras pendientes (pestaña «Pendientes» del RCV, `ingresarAceptacionReclamoDocs`): acuse de recibo de
+    mercaderías o servicios, Ley 19.983 (ERM). IRREVERSIBLE: deja la factura cedible y con mérito ejecutivo, y ya no se
+    puede reclamar. Máximo 25 por envío (como el SII). Se confirma releyendo «Pendientes»: lo que ya no está, se aceptó.
 """
+import uuid
+
 import httpx
+
+from services.sii import rcv
 
 from services.sii.sesion import ErrorSII, SesionExpirada, SesionSII, SIINoDisponible, sesion_rechazada
 
@@ -133,3 +140,89 @@ def cambiar_tipo_compra(s: SesionSII, rut: str, dv: str, periodo: str, documento
             fila |= {"resultado": "incierto", "mensaje": aviso or "El SII no confirmó el cambio."}
     return {"rut": f"{rut}-{dv}", "periodo": periodo, "tipo_compra": tipo, "descripcion": TIPOS_COMPRA[tipo], "documentos": salida,
             "cambiados": sum(f["resultado"] == "cambiado" for f in salida)}
+
+
+# ── Aceptar compras pendientes ───────────────────────────────────────
+_ESCRITURA_RCV = {"ingresarAceptacionReclamoDocs"}
+EVENTOS = {"ERM": "Acuse de recibo de mercaderías y servicios (Ley 19.983)"}
+MAX_ACEPTAR = 25
+
+
+def _llave(tipo_doc, folio, rut_contraparte) -> tuple[int, str, str]:
+    cuerpo, dv = str(rut_contraparte).upper().replace(".", "").split("-")
+    return int(tipo_doc), str(folio).lstrip("0"), f"{cuerpo.lstrip('0')}-{dv}"
+
+
+def _pendientes(s: SesionSII, rut: str, dv: str, periodo: str, tipos: list[int]) -> set[tuple[int, str, str]]:
+    """Llaves de los documentos en «Pendientes». Si el SII no la entrega, lanza: no se actúa a ciegas."""
+    d = rcv.detalle(s, rut, dv, periodo, "COMPRA", tipos=tipos, estados=["PENDIENTE"], desglose=False)
+    if d["errores"].get("PENDIENTE"):
+        raise SIINoDisponible(f"No se pudo leer «Pendientes»: {d['errores']['PENDIENTE']}")
+    return {_llave(x["tipo_doc"], x["folio"], x["contraparte_rut"]) for x in d["documentos"] if x.get("contraparte_rut")}
+
+
+def _ingresar(s: SesionSII, metodo: str, data: dict) -> dict:
+    if metodo not in _ESCRITURA_RCV:
+        raise ValueError(f"Método no permitido: {metodo}")
+    cuerpo = {"metaData": {"namespace": f"{rcv._NS}/{metodo}", "conversationId": s.conversation_id,
+                           "transactionId": str(uuid.uuid4()), "page": None}, "data": data}
+    r = s.client.post(f"{rcv._BASE}/{metodo}", json=cuerpo, headers=rcv.HEADERS_RCV)
+    if sesion_rechazada(r):
+        raise SesionExpirada("La sesión del SII venció.")
+    r.raise_for_status()
+    return r.json()
+
+
+def aceptar_pendientes(s: SesionSII, rut: str, dv: str, periodo: str, documentos: list[dict], evento: str = "ERM") -> dict:
+    """documentos = [{tipo_doc, folio, rut_contraparte}] (≤25) del período. Lee «Pendientes», envía solo los que están
+    ahí y vuelve a leer para confirmar. resultado: aceptado | no_pendiente (ya no estaba: aceptado antes o no existe) |
+    rechazado (el SII respondió con error) | incierto (se envió y sigue pendiente o no se pudo releer)."""
+    if evento not in EVENTOS:
+        raise DocumentoInvalido("Evento desconocido.")
+    if not documentos or len(documentos) > MAX_ACEPTAR:
+        raise DocumentoInvalido(f"Entre 1 y {MAX_ACEPTAR} documentos por envío.")
+    filas, llaves = [], []
+    for d in documentos:
+        try:
+            llaves.append(_llave(d["tipo_doc"], d["folio"], d["rut_contraparte"]))
+        except (KeyError, ValueError):
+            raise DocumentoInvalido("Documento con datos inválidos.") from None
+        filas.append({"tipo_doc": d["tipo_doc"], "folio": d["folio"], "rut_contraparte": d["rut_contraparte"], "resultado": None,
+                      "mensaje": None})
+    tipos = sorted({ll[0] for ll in llaves})
+    antes = _pendientes(s, rut, dv, periodo, tipos)
+    enviar = [i for i, ll in enumerate(llaves) if ll in antes]
+    for i, f in enumerate(filas):
+        if i not in enviar:
+            f |= {"resultado": "no_pendiente", "mensaje": "No está en «Pendientes» del período."}
+    respuesta = None
+    if enviar:
+        dte = [{"detRutDoc": llaves[i][2].split("-")[0], "detDvDoc": llaves[i][2].split("-")[1], "detTipoDoc": llaves[i][0],
+                "detNroDoc": llaves[i][1], "dedCodEvento": evento} for i in enviar]
+        try:
+            respuesta = _ingresar(s, "ingresarAceptacionReclamoDocs", {"dteAcuRe": dte, "rutAutenticado": s.rut, "dvAutenticado": s.dv})
+        except SesionExpirada:
+            raise                                       # el gestor renueva y reintenta: la relectura evita repetir
+        except (httpx.HTTPError, ValueError) as exc:
+            respuesta = {"_error": f"El SII no respondió ({type(exc).__name__})."}
+        est = (respuesta or {}).get("respEstado") or {}
+        if "_error" not in respuesta and est.get("codRespuesta") not in (0, None):
+            msg = est.get("msgeRespuesta") or f"El SII respondió código {est.get('codRespuesta')}."
+            for i in enviar:
+                filas[i] |= {"resultado": "rechazado", "mensaje": msg}
+            enviar = []
+        try:
+            despues = _pendientes(s, rut, dv, periodo, tipos) if enviar else set()
+        except ErrorSII as exc:
+            despues = None
+            for i in enviar:
+                filas[i] |= {"resultado": "incierto", "mensaje": f"Se envió pero no se pudo confirmar ({exc})."}
+        if despues is not None:
+            for i in enviar:
+                if llaves[i] in despues:
+                    filas[i] |= {"resultado": "incierto", "mensaje": respuesta.get("_error") or "Se envió y sigue en «Pendientes»."}
+                else:
+                    filas[i] |= {"resultado": "aceptado"}
+    return {"rut": f"{rut}-{dv}", "periodo": periodo, "evento": evento, "descripcion": EVENTOS[evento], "documentos": filas,
+            "aceptados": sum(f["resultado"] == "aceptado" for f in filas),
+            "eventos_ok": (respuesta or {}).get("eventosOk")}

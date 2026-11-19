@@ -98,3 +98,77 @@ def test_sesion_vencida_no_duplica(cliente, token, sii):
     sii.cambios.clear()
     js = _pedir(cliente, token, documentos=DOCS[:1], tipo_compra=6).json()
     assert js["documentos"][0]["resultado"] == "cambiado" and len(sii.cambios) == 1
+
+
+# ── Aceptar compras pendientes ───────────────────────────────────────
+class SIIPendientes(SIIComplementos):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.pendientes = {("33", "500", "76111111"), ("33", "501", "76111111")}
+        self.envios, self.codigo, self.ignorar = [], 0, False
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        ruta = req.url.path
+        if not ruta.startswith("/consdcvinternetui/") or not ruta.endswith(("getResumen", "getDetalleCompra", "ingresarAceptacionReclamoDocs")):
+            return super().__call__(req)
+        sid = req.headers.get("cookie", "").split("CSESSIONID=")[-1].split(";")[0]
+        if sid not in self.validas:
+            return httpx.Response(401, text="<html>HTTP Status 401</html>")
+        cuerpo = json.loads(req.content)
+        d = cuerpo["data"]
+        if ruta.endswith("getResumen"):
+            if d["estadoContab"] != "PENDIENTE":
+                return super().__call__(req)
+            n = len(self.pendientes)
+            return httpx.Response(200, json={"data": [{"rsmnTipoDocInteger": 33, "dcvNombreTipoDoc": "Factura", "rsmnTotDoc": n}] if n else [],
+                                             "respEstado": {"codRespuesta": 0 if n else 3}})
+        if ruta.endswith("getDetalleCompra"):
+            assert d["estadoContab"] == "PENDIENTE"
+            return httpx.Response(200, json={"data": [{"detTipoDoc": 33, "detNroDoc": int(f), "detRutDoc": int(r), "detDvDoc": "6",
+                                                       "detRznSoc": "PROV", "detMntTotal": 1190} for _, f, r in sorted(self.pendientes)],
+                                             "respEstado": {"codRespuesta": 0}})
+        self.envios.append(d)
+        if self.codigo:
+            return httpx.Response(200, json={"respEstado": {"codRespuesta": self.codigo, "msgeRespuesta": "Plazo vencido"}})
+        if not self.ignorar:
+            for x in d["dteAcuRe"]:
+                self.pendientes.discard((str(x["detTipoDoc"]), x["detNroDoc"], x["detRutDoc"]))
+        return httpx.Response(200, json={"eventosOk": len(d["dteAcuRe"]), "respEstado": {"codRespuesta": 0}})
+
+
+@pytest.fixture
+def pend(monkeypatch):
+    falso = SIIPendientes()
+    monkeypatch.setattr(sesion, "TRANSPORTE", httpx.MockTransport(falso))
+    return falso
+
+
+def _aceptar(cliente, token, docs, **extra):
+    cuerpo = {"rut_login": "16.458.204-3", "clave": CLAVE, "periodo": "202610", "documentos": docs, "confirmo_aceptacion": True} | extra
+    return cliente.post("/v1/sii/rcv/aceptar", json=cuerpo, headers={"Authorization": f"Bearer {token}"})
+
+
+PEND = [{"tipo_doc": 33, "folio": 500, "rut_contraparte": "76111111-6"}, {"tipo_doc": 33, "folio": 999, "rut_contraparte": "76111111-6"}]
+
+
+def test_acepta_solo_lo_pendiente_y_confirma(cliente, token, pend):
+    js = _aceptar(cliente, token, PEND).json()
+    assert [d["resultado"] for d in js["documentos"]] == ["aceptado", "no_pendiente"] and js["aceptados"] == 1
+    assert pend.envios == [{"dteAcuRe": [{"detRutDoc": "76111111", "detDvDoc": "6", "detTipoDoc": 33, "detNroDoc": "500",
+                                          "dedCodEvento": "ERM"}], "rutAutenticado": "16458204", "dvAutenticado": "3"}]
+    pend.envios.clear()
+    assert _aceptar(cliente, token, PEND[:1]).json()["documentos"][0]["resultado"] == "no_pendiente" and pend.envios == []
+
+
+def test_rechazo_e_incierto(cliente, token, pend):
+    pend.codigo = 100
+    d = _aceptar(cliente, token, PEND[:1]).json()["documentos"][0]
+    assert d["resultado"] == "rechazado" and d["mensaje"] == "Plazo vencido"
+    pend.codigo, pend.ignorar = 0, True
+    assert _aceptar(cliente, token, PEND[:1]).json()["documentos"][0]["resultado"] == "incierto"
+
+
+def test_aceptar_exige_confirmacion_y_tope(cliente, token, pend):
+    assert _aceptar(cliente, token, PEND, confirmo_aceptacion=False).status_code == 422
+    assert _aceptar(cliente, token, PEND * 13).status_code == 422                   # 26 > 25
+    assert pend.envios == []
