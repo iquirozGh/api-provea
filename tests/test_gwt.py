@@ -126,10 +126,12 @@ def _estado_f29(periodo: int, codigo: str, folio: int, con_pago=True) -> tuple:
     return ("EstadoFormulariosDTO", c)
 
 
-def _integral(celdas: dict[int, tuple], hasta=2026, vigente=202610) -> list:
-    """celdas: {AAAAMM: (código, folio)}; el resto, vacío."""
-    meses = {}
+def _integral(celdas: dict[int, tuple], hasta=2026, vigente=202610, vacios=()) -> list:
+    """celdas: {AAAAMM: (código, folio)}; el resto, vacío. `vacios`: meses que el SII manda sin datos (None), p. ej. 13."""
+    meses = {("Long", mes): None for mes in vacios}
     for mes in range(1, 13):
+        if mes in vacios:
+            continue
         arr = []
         for i in range(7):
             p = (hasta - i) * 100 + mes
@@ -162,9 +164,10 @@ def _giro(periodo: int, folio: int, saldo: int) -> tuple:
 
 # ── SII simulado ─────────────────────────────────────────────────────
 class SIIGwt(SIIFalso):
-    def __init__(self, modulos, celdas=None, giros=None, forma_rara=False, **kw):
+    def __init__(self, modulos, celdas=None, giros=None, forma_rara=False, vacios=(), **kw):
         super().__init__(**kw)
         self.mods, self.celdas, self.giros_por_anio = modulos, celdas or {}, giros or {}
+        self.vacios = vacios
         self.forma_rara, self.rpc, self.estaticos = forma_rara, [], 0
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -186,7 +189,7 @@ class SIIGwt(SIIFalso):
             if "|getInfoIntegral|" in cuerpo:
                 if self.forma_rara:
                     return httpx.Response(200, text='//OK[1,0,["java.util.ArrayList/4159755760"],0,7]')
-                return httpx.Response(200, text=Escritor(self.mods["integral"]).respuesta(_integral(self.celdas)))
+                return httpx.Response(200, text=Escritor(self.mods["integral"]).respuesta(_integral(self.celdas, vacios=self.vacios)))
             if "|findGiros|" in cuerpo:
                 anio = int(re.search(r"\|5\|(\d{4})\|0\|0\|5\|", cuerpo).group(1))   # 1er argumento: Integer año
                 lista = self.giros_por_anio.get(anio)
@@ -297,3 +300,12 @@ def test_solo_rut_de_login(cliente, token, sii_gwt):
     sii_gwt()
     assert _post(cliente, token, "/v1/sii/giros/impuestos", rut="11.111.111-1").status_code == 403
     assert _post(cliente, token, "/v1/sii/f29/integral", rut="11.111.111-1").status_code == 403
+
+
+def test_integral_con_meses_vacios_no_cae(cliente, token, sii_gwt):
+    """Caso real nov-2026 (3 clientes, 25 caídas 500): el SII manda un «mes 13» vacío o meses sin datos. Se ignoran."""
+    sii_gwt(celdas={202601: ("OPVPHHA", 9001)}, vacios=(13, 5))
+    r = _post(cliente, token, "/v1/sii/f29/integral", hasta=2026)
+    assert r.status_code == 200, r.text
+    p = {x["periodo"] for x in r.json()["periodos"]}
+    assert "202601" in p and not any(x.endswith(("05", "13")) for x in p)

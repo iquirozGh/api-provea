@@ -115,11 +115,16 @@ def integral(s: SesionSII, rut: str, dv: str, hasta: int | None = None, anios: i
     periodo_vigente = int(periodo_vigente or 0)
     periodos = []
     for f in formularios or []:
-        c = f["_campos"]
-        if str(c[0]) != "29" or not isinstance(c[3], dict):
+        c = f.get("_campos") if isinstance(f, dict) else None
+        if not c or len(c) < 4 or str(c[0]) != "29" or not isinstance(c[3], dict):
             continue
         for mes, dto_mes in c[3].items():
-            celdas = dto_mes["_campos"][4] or []
+            # El SII puede traer un «mes 13» vacío (contribuyentes sin F29 en el período consultado, nov-2026) o meses
+            # sin datos: se ignoran (antes la API caía con 500 y el portal perdía toda la revisión semanal).
+            campos = dto_mes.get("_campos") if isinstance(dto_mes, dict) else None
+            if not str(mes).isdigit() or not 1 <= int(mes) <= 12 or not campos or len(campos) < 5:
+                continue
+            celdas = campos[4] or []
             for i, e in enumerate(celdas):
                 anio = hasta - i
                 periodo = anio * 100 + int(mes)
