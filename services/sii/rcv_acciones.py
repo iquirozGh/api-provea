@@ -87,11 +87,21 @@ def _clave(rut: str, dv: str, periodo: str, d: dict) -> dict:
             "periodoTributario": periodo, "rutContraparte": cuerpo, "dvContraparte": dvc}
 
 
-def _tipo(doc: dict | None) -> int | None:
+def _tipo(doc) -> int | None:
+    """Tipo de compra de un documento leído. Tolera respuestas sin objeto (cambiaTipoCompra devuelve `data` como texto)."""
+    if not isinstance(doc, dict):
+        return None
     try:
-        return int((doc or {}).get("det_tipo_transaccion"))
+        return int(doc.get("det_tipo_transaccion"))
     except (TypeError, ValueError):
         return None
+
+
+def _texto(data) -> str | None:
+    """Lo que el SII responde como texto en `data` (p. ej. al cambiar el tipo), para mostrarlo tal cual."""
+    if not isinstance(data, str):
+        return None
+    return " ".join(data.split())[:300] or None
 
 
 def tipos_compra(s: SesionSII) -> list[dict]:
@@ -101,8 +111,9 @@ def tipos_compra(s: SesionSII) -> list[dict]:
 
 def cambiar_tipo_compra(s: SesionSII, rut: str, dv: str, periodo: str, documentos: list[dict], tipo: int) -> dict:
     """documentos = [{tipo_doc, folio, rut_contraparte}]. Uno por uno: lee el documento, lo cambia si hace falta y
-    confirma con lo que devuelve el SII. resultado por documento: cambiado | sin_cambio | rechazado | no_encontrado |
-    incierto (se envió y no hubo confirmación: revisar en el SII)."""
+    CONFIRMA VOLVIENDO A LEERLO (la respuesta de cambiaTipoCompra no trae el documento: `data` viene como texto).
+    resultado por documento: cambiado | sin_cambio | rechazado | no_encontrado | incierto (se envió y no se pudo
+    confirmar: revisar en el SII). Un documento que falla no corta los demás."""
     if tipo not in TIPOS_COMPRA:
         raise DocumentoInvalido("Tipo de compra desconocido.")
     salida = []
@@ -129,13 +140,19 @@ def cambiar_tipo_compra(s: SesionSII, rut: str, dv: str, periodo: str, documento
         except SesionExpirada:
             raise                                       # el gestor renueva y reintenta: la relectura evita repetir
         except ErrorSII as exc:
-            fila |= {"resultado": "incierto", "mensaje": str(exc)}
-            continue
-        nuevo, aviso = _tipo(js.get("data")), _errores(js)
+            js = {"_error": str(exc)}
+        aviso = js.get("_error") or _errores(js) or _texto(js.get("data"))
+        try:
+            nuevo = _tipo(_llamar(s, "obtieneDetalleDocumento", clave).get("data"))
+        except SesionExpirada:
+            raise
+        except ErrorSII:
+            nuevo = None
+        fila["despues"] = nuevo
         if nuevo == tipo:
-            fila |= {"resultado": "cambiado", "despues": nuevo, "mensaje": aviso}
-        elif js.get("data") is None and aviso:
-            fila |= {"resultado": "rechazado", "mensaje": aviso}
+            fila |= {"resultado": "cambiado", "mensaje": None if js.get("_error") else aviso}
+        elif nuevo == actual and js.get("data") is None and _errores(js):
+            fila |= {"resultado": "rechazado", "mensaje": _errores(js)}
         else:
             fila |= {"resultado": "incierto", "mensaje": aviso or "El SII no confirmó el cambio."}
     return {"rut": f"{rut}-{dv}", "periodo": periodo, "tipo_compra": tipo, "descripcion": TIPOS_COMPRA[tipo], "documentos": salida,
@@ -195,34 +212,39 @@ def aceptar_pendientes(s: SesionSII, rut: str, dv: str, periodo: str, documentos
     for i, f in enumerate(filas):
         if i not in enviar:
             f |= {"resultado": "no_pendiente", "mensaje": "No está en «Pendientes» del período."}
-    respuesta = None
+    respuesta: dict = {}
     if enviar:
         dte = [{"detRutDoc": llaves[i][2].split("-")[0], "detDvDoc": llaves[i][2].split("-")[1], "detTipoDoc": llaves[i][0],
                 "detNroDoc": llaves[i][1], "dedCodEvento": evento} for i in enviar]
         try:
-            respuesta = _ingresar(s, "ingresarAceptacionReclamoDocs", {"dteAcuRe": dte, "rutAutenticado": s.rut, "dvAutenticado": s.dv})
+            js = _ingresar(s, "ingresarAceptacionReclamoDocs", {"dteAcuRe": dte, "rutAutenticado": s.rut, "dvAutenticado": s.dv})
+            respuesta = js if isinstance(js, dict) else {"_error": "El SII respondió en un formato inesperado."}
         except SesionExpirada:
             raise                                       # el gestor renueva y reintenta: la relectura evita repetir
         except (httpx.HTTPError, ValueError) as exc:
             respuesta = {"_error": f"El SII no respondió ({type(exc).__name__})."}
-        est = (respuesta or {}).get("respEstado") or {}
-        if "_error" not in respuesta and est.get("codRespuesta") not in (0, None):
-            msg = est.get("msgeRespuesta") or f"El SII respondió código {est.get('codRespuesta')}."
-            for i in enviar:
-                filas[i] |= {"resultado": "rechazado", "mensaje": msg}
-            enviar = []
+        est = respuesta.get("respEstado") if isinstance(respuesta.get("respEstado"), dict) else {}
+        codigo = str(est.get("codRespuesta")) if est.get("codRespuesta") is not None else None
+        aviso = respuesta.get("_error") or ((est.get("msgeRespuesta") or f"El SII respondió código {codigo}.")
+                                            if codigo not in (None, "0") else None)
+        # Lo que manda es «Pendientes» releído, no la respuesta (su forma puede cambiar o perderse): lo que ya no está,
+        # se aceptó; lo que sigue, se rechazó (si el SII dio error) o queda incierto.
         try:
-            despues = _pendientes(s, rut, dv, periodo, tipos) if enviar else set()
+            despues = _pendientes(s, rut, dv, periodo, tipos)
+        except SesionExpirada:
+            raise
         except ErrorSII as exc:
             despues = None
             for i in enviar:
                 filas[i] |= {"resultado": "incierto", "mensaje": f"Se envió pero no se pudo confirmar ({exc})."}
         if despues is not None:
             for i in enviar:
-                if llaves[i] in despues:
-                    filas[i] |= {"resultado": "incierto", "mensaje": respuesta.get("_error") or "Se envió y sigue en «Pendientes»."}
-                else:
+                if llaves[i] not in despues:
                     filas[i] |= {"resultado": "aceptado"}
+                elif codigo not in (None, "0") and "_error" not in respuesta:
+                    filas[i] |= {"resultado": "rechazado", "mensaje": aviso}
+                else:
+                    filas[i] |= {"resultado": "incierto", "mensaje": aviso or "Se envió y sigue en «Pendientes»."}
     return {"rut": f"{rut}-{dv}", "periodo": periodo, "evento": evento, "descripcion": EVENTOS[evento], "documentos": filas,
             "aceptados": sum(f["resultado"] == "aceptado" for f in filas),
-            "eventos_ok": (respuesta or {}).get("eventosOk")}
+            "eventos_ok": respuesta.get("eventosOk")}

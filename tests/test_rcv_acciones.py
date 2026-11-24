@@ -1,4 +1,4 @@
-"""RCV · cambio de tipo de compra contra un SII simulado: relee antes de cambiar, confirma con la respuesta y exige
+"""RCV · cambio de tipo de compra contra un SII simulado: relee antes de cambiar, confirma RELEYENDO y exige
 confirmación explícita. Nunca se llama al SII real."""
 import json
 
@@ -13,7 +13,7 @@ class SIIComplementos(SIIFalso):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.docs = {("33", "100", "76111111"): "1", ("61", "7", "76222222"): "1"}
-        self.cambios, self.rechazar_cambio, self.sin_confirmar = [], False, False
+        self.cambios, self.rechazar_cambio, self.sin_confirmar, self.falla_tras_cambiar = [], False, False, False
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if not req.url.path.startswith("/complementoscvui/"):
@@ -40,7 +40,10 @@ class SIIComplementos(SIIFalso):
         if self.sin_confirmar:
             return httpx.Response(200, json={"data": None, "metaData": {"errors": None}})
         self.docs[clave] = d["tipoCompra"]
-        return httpx.Response(200, json={"data": {"det_tipo_transaccion": d["tipoCompra"]}, "metaData": {"errors": None}})
+        if self.falla_tras_cambiar:                     # el cambio quedó hecho, pero la respuesta se perdió
+            return httpx.Response(500, text="<html>Error</html>")
+        # Como el SII real (24-nov-2026): al cambiar, `data` viene como TEXTO, no con el documento.
+        return httpx.Response(200, json={"data": "Registro modificado", "metaData": {"errors": None}})
 
 
 @pytest.fixture
@@ -105,7 +108,7 @@ class SIIPendientes(SIIComplementos):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.pendientes = {("33", "500", "76111111"), ("33", "501", "76111111")}
-        self.envios, self.codigo, self.ignorar = [], 0, False
+        self.envios, self.codigo, self.ignorar, self.respuesta = [], 0, False, None
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         ruta = req.url.path
@@ -133,6 +136,12 @@ class SIIPendientes(SIIComplementos):
         if not self.ignorar:
             for x in d["dteAcuRe"]:
                 self.pendientes.discard((str(x["detTipoDoc"]), x["detNroDoc"], x["detRutDoc"]))
+        if self.respuesta == "caida":                   # aceptó, pero la respuesta se perdió
+            return httpx.Response(500, text="<html>Error</html>")
+        if self.respuesta == "lista":
+            return httpx.Response(200, json=[{"ok": True}])
+        if self.respuesta == "texto":
+            return httpx.Response(200, json={"eventosOk": len(d["dteAcuRe"]), "respEstado": {"codRespuesta": "0"}})
         return httpx.Response(200, json={"eventosOk": len(d["dteAcuRe"]), "respEstado": {"codRespuesta": 0}})
 
 
@@ -172,3 +181,25 @@ def test_aceptar_exige_confirmacion_y_tope(cliente, token, pend):
     assert _aceptar(cliente, token, PEND, confirmo_aceptacion=False).status_code == 422
     assert _aceptar(cliente, token, PEND * 13).status_code == 422                   # 26 > 25
     assert pend.envios == []
+
+
+def test_respuesta_en_texto_o_perdida_se_confirma_releyendo(cliente, token, sii):
+    """Caso real 24-nov-2026: el SII cambió el tipo y respondió `data` como texto; la API caía con 500 y el portal lo
+    mostraba como error aunque el cambio estaba hecho. Ahora se confirma releyendo el documento."""
+    js = _pedir(cliente, token, documentos=DOCS[:1], tipo_compra=6).json()
+    assert (js["documentos"][0]["resultado"], js["documentos"][0]["despues"]) == ("cambiado", 6)
+    assert js["documentos"][0]["mensaje"] == "Registro modificado"
+    sii.falla_tras_cambiar = True
+    js = _pedir(cliente, token, tipo_compra=5).json()               # los dos: uno falla al responder, no corta el otro
+    assert [(d["resultado"], d["despues"]) for d in js["documentos"]] == [("cambiado", 5), ("cambiado", 5)]
+    assert js["cambiados"] == 2
+
+
+@pytest.mark.parametrize("respuesta", ["texto", "lista", "caida"])
+def test_aceptacion_se_confirma_releyendo_aunque_la_respuesta_cambie(cliente, token, pend, respuesta):
+    """Como en el cambio de tipo (24-nov-2026): la forma de la respuesta del SII no decide; manda «Pendientes» releído.
+    Antes, un código "0" en texto marcaba «rechazado» una aceptación hecha, y una lista hacía caer la API."""
+    pend.respuesta = respuesta
+    r = _aceptar(cliente, token, PEND[:1])
+    assert r.status_code == 200, r.text
+    assert r.json()["documentos"][0]["resultado"] == "aceptado" and r.json()["aceptados"] == 1
