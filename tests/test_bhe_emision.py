@@ -144,6 +144,21 @@ def test_comuna_desconocida_y_demasiados_items(sii):
     assert bhe_emision.comuna(Sesion(sii), "chillan")[1] == "8101"               # sin tildes ni mayúsculas
 
 
+def test_comunas_que_el_sii_escribe_abreviadas(monkeypatch):
+    """El SII escribe «EST CENTRAL», «P AGUIRRE CERDA», «CON CON», «LLAY-LLAY»… (lista real, nov-2026)."""
+    monkeypatch.setattr(bhe_emision, "_comunas", [
+        ("13", "14157", "EST CENTRAL"), ("13", "16162", "P AGUIRRE CERDA"), ("13", "16303", "SAN JOSE MAIPO"),
+        ("5", "5309", "CON CON"), ("5", "5606", "LLAY-LLAY"), ("13", "14203", "TIL-TIL"),
+        ("11", "11302", "O'HIGGINS"), ("13", "15128", "LA FLORIDA"), ("8", "8204", "FLORIDA"),
+    ])
+    for nombre, codigo in [("Estación Central", "14157"), ("Pedro Aguirre Cerda", "16162"),
+                           ("San José de Maipo", "16303"), ("Concón", "5309"), ("Llaillay", "5606"),
+                           ("Tiltil", "14203"), ("OHiggins", "11302"), ("La Florida", "15128"), ("Florida", "8204")]:
+        assert bhe_emision.comuna(None, nombre)[1] == codigo, nombre
+    with pytest.raises(bhe_emision.DatosInvalidos):
+        bhe_emision.comuna(None, "San Pedro")
+
+
 def test_rutas_exigen_token_y_confirmacion(cliente, token):
     h = {"Authorization": f"Bearer {token}"}
     cuerpo = {"rut_login": "11111111-1", "clave": "x", "rut_receptor": "77925665-0", "nombre_receptor": "N",

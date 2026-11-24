@@ -76,6 +76,29 @@ def _error_sii(html: str) -> str | None:
     return alerta.group(1) if alerta and "cmdconfirmar" not in html else None
 
 
+# Nombres que el SII escribe distinto (no basta con abreviar ni quitar espacios/guiones).
+_ALIAS_COMUNA = {
+    "LLAILLAY": "LLAY-LLAY", "AISEN": "AYSEN", "COIHAIQUE": "COYHAIQUE", "PAIGUANO": "PAIHUANO",
+    "TREGUACO": "TREHUACO", "PUERTO SAAVEDRA": "SAAVEDRA", "SAN JOSE DE LA MARIQUINA": "MARIQUINA",
+    "ANTARTICA": "ANTARTIDA", "CALERA": "LA CALERA", "CONCON": "CON CON",
+}
+_ARTICULOS = {"DE", "DEL", "LA", "LAS", "LOS", "EL"}
+
+
+def _compacto(t: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", _plano(t))
+
+
+def _palabras(t: str) -> list[str]:
+    return [p for p in re.findall(r"[A-Z0-9]+", _plano(t)) if p not in _ARTICULOS]
+
+
+def _abrevia(oficial: str, buscada: str) -> bool:
+    """El SII abrevia: «EST CENTRAL» = Estación Central, «P AGUIRRE CERDA», «SAN JOSE MAIPO» (sin «de»)."""
+    o, b = _palabras(oficial), _palabras(buscada)
+    return len(o) == len(b) and all(y.startswith(x) for x, y in zip(o, b))
+
+
 def comuna(s: SesionSII, nombre: str) -> tuple[str, str, str]:
     """(region, codigo, nombre oficial) de la comuna según la lista del propio SII."""
     global _comunas
@@ -83,9 +106,16 @@ def comuna(s: SesionSII, nombre: str) -> tuple[str, str, str]:
         js = s.client.get(URL_COMUNAS).content.decode("utf-8", errors="replace")
         _comunas = re.findall(r'comunas\[(\d+)\]\s*\[\s*(\d+)\s*\]\s*=\s*"([^"]+)"', js)
     buscada = _plano(nombre)
-    for region, codigo, oficial in _comunas:
-        if _plano(oficial) == buscada:
-            return region, codigo, oficial
+    buscada = _ALIAS_COMUNA.get(buscada, buscada)
+    # De más estricta a más flexible; en la flexible solo vale si hay una sola comuna posible.
+    for igual in (lambda o: _plano(o) == buscada, lambda o: _compacto(o) == _compacto(buscada)):
+        for region, codigo, oficial in _comunas:
+            if igual(oficial):
+                return region, codigo, oficial
+    candidatas = {codigo: (region, codigo, oficial) for region, codigo, oficial in _comunas
+                  if _abrevia(oficial, buscada)}
+    if len(candidatas) == 1:
+        return next(iter(candidatas.values()))
     raise DatosInvalidos(f"La comuna «{nombre}» no está en la lista del SII.")
 
 
