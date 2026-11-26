@@ -101,6 +101,34 @@ def test_respuesta_que_no_calza_es_error():
         gwt5.decodificar(m, texto.replace("//OK[", "//OK[7,", 1))           # un valor de más: la estructura no calza
 
 
+def test_todas_las_clases_tienen_lectura():
+    """Ninguna clase de la app queda sin plan (p. ej. subclases que leen al padre al final: «…;KN(a,b)»)."""
+    js = gzip.decompress((FIX / "sispad.cache.html.gz").read_bytes()).decode("utf-8")
+    m = gwt5.Modulo5.desde_js(peticiones.BASE, "P", js)
+    for firma in m.clases:
+        if not firma.startswith("["):
+            m.plan(firma)
+    hija, madre = (f"cl.sii.sdi.difsj.sispad.to.{c}" for c in ("MateriaPerdidaDocumentosTo", "MateriaTo"))
+    hija = next(f for f in m.clases if f.startswith(hija + "/"))
+    madre = next(f for f in m.clases if f.startswith(madre + "/"))
+    assert m.plan(hija)[-len(m.plan(madre)):] == m.plan(madre) and len(m.plan(hija)) > len(m.plan(madre))
+
+
+def test_arreglos_de_textos_y_bytes():
+    """String[] trae textos directos (no objetos) y byte[] números: leerlos como objetos desalinea toda la respuesta
+    («Clase desconocida en la respuesta: FLORES», visto el 25-nov-2026)."""
+    js = gzip.decompress((FIX / "sispad.cache.html.gz").read_bytes()).decode("utf-8")
+    m = gwt5.Modulo5.desde_js(peticiones.BASE, "P", js)
+    textos = next(f for f in m.clases if f.startswith("[Ljava.lang.String;/"))
+    bytes_ = next(f for f in m.clases if f.startswith("[B/"))
+    lista = next(f for f in m.clases if f.startswith("java.util.ArrayList/"))
+    tabla = [lista, textos, "FLORES", "iris@x.cl", bytes_]
+    # ArrayList de 2: [String[] {"FLORES", "iris@x.cl"}, byte[] {7, 9}] (se lee de atrás hacia adelante)
+    valores = [9, 7, 2, 5, 4, 3, 2, 2, 2, 1]
+    texto = "//OK" + __import__("json").dumps(valores + [tabla, 0, 5])
+    assert gwt5.decodificar(m, texto) == [["FLORES", "iris@x.cl"], [7, 9]]
+
+
 def test_peticiones(cliente, token, sii_pet):
     falso = sii_pet()
     r = _post(cliente, token)

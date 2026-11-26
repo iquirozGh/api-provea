@@ -139,12 +139,34 @@ class Modulo5:
         self._plan[firma] = self._secuencia(leer)
         return self._plan[firma]
 
+    def elemento(self, firma: str) -> str:
+        """Cómo se lee cada elemento de un arreglo, según su función en el JS: `String[]` lee textos directos
+        (`b[c]=U1b(a,a.b[--a.a])`), `byte[]`/`char[]` números (`b[c]=a.b[--a.a]`), y los de objetos `D_b(a,b)`."""
+        cuerpo = (_funcion(self.js, self.clases[firma]) or "") if firma in self.clases else ""
+        asignado = re.search(r"b\[c\]=(.+?)\}", cuerpo)
+        if not asignado:
+            return "objeto"
+        expr = asignado.group(1)
+        if re.fullmatch(r"[\w$]+\(a,a\.b\[--a\.a\]\)", expr):
+            return "texto"
+        if re.fullmatch(r"\[a\.b\[--a\.a\],a\.b\[--a\.a\]\]", expr):
+            return "largo"
+        if expr == "!!a.b[--a.a]":
+            return "bool"
+        if re.fullmatch(r"a\.b\[--a\.a\]|String\.fromCharCode\(a\.b\[--a\.a\]\)", expr):
+            return "numero"
+        return "objeto"
+
     def _secuencia(self, funcion: str, vistas: frozenset = frozenset()) -> list[tuple[str, str]]:
         cuerpo = _funcion(self.js, funcion) or ""
         salida: list[tuple[str, str]] = []
         padre = re.match(r"([\w$]+)\(a,b\)(?:;|$)", cuerpo)          # una clase sin campos propios: solo el padre
         if padre and padre.group(1) not in vistas:
             salida += self._secuencia(padre.group(1), vistas | {funcion})
+        # Subclase con campos propios: primero los suyos y al final el padre («…;KN(a,b)», p. ej. las de MateriaTo).
+        al_final = re.search(r";([\w$]+)\(a,b\)$", cuerpo)
+        if al_final:
+            cuerpo = cuerpo[:al_final.start()]
         # La última asignación de la función no lleva «;» (JavaScript minificado).
         for campo, expr in re.findall(r"b\.([\w$]+)=(.+?)(?:;(?=b\.)|;?$)", cuerpo):
             if re.fullmatch(r"[\w$]+\(a,a\.b\[--a\.a\]\)", expr):
@@ -160,6 +182,8 @@ class Modulo5:
             else:
                 raise ErrorGWT5(f"Lectura no reconocida en {funcion}: {expr[:60]}")
             salida.append((campo, tipo))
+        if al_final and al_final.group(1) not in vistas:
+            salida += self._secuencia(al_final.group(1), vistas | {funcion})
         return salida
 
     def nombres(self, firma: str) -> dict[str, str]:
@@ -237,11 +261,15 @@ class _Lector:
             self.vistos.append(v)
             self._sig()                                         # nanosegundos: no se usan
             return v
-        if firma.startswith("["):                               # arreglo: largo + elementos
+        if firma.startswith("["):                               # arreglo: largo + elementos (según su tipo)
             n = int(self._sig())
             lista: list = []
             self.vistos.append(lista)
-            lista += [self.objeto() for _ in range(n)]
+            lista += [self._valor(self.m.elemento(firma)) for _ in range(n)]
+            return lista
+        if firma.startswith("java.util.Arrays$ArrayList/"):     # Arrays.asList: el arreglo es un objeto aparte
+            lista = self.objeto() or []
+            self.vistos.append(lista)
             return lista
         if firma.startswith(_LISTAS):
             lista = []
@@ -260,18 +288,19 @@ class _Lector:
         self.vistos.append(obj)
         nombres = self.m.nombres(firma)
         for campo, tipo in self.m.plan(firma):
-            if tipo == "texto":
-                v = self._texto()
-            elif tipo == "largo":
-                v = self._largo()
-            elif tipo == "bool":
-                v = bool(self._sig())
-            elif tipo == "numero":
-                v = self._sig()
-            else:
-                v = self.objeto()
-            obj[nombres.get(campo, "_" + campo)] = v
+            obj[nombres.get(campo, "_" + campo)] = self._valor(tipo)
         return obj
+
+    def _valor(self, tipo: str):
+        if tipo == "texto":
+            return self._texto()
+        if tipo == "largo":
+            return self._largo()
+        if tipo == "bool":
+            return bool(self._sig())
+        if tipo == "numero":
+            return self._sig()
+        return self.objeto()
 
 
 def decodificar(modulo: Modulo5, texto: str):
