@@ -197,6 +197,18 @@ def dj_presentadas(p: PedidoAnioTributario, request: Request):
     return _extraer(request, p, lambda s, rut, dv: dj.presentadas(s, rut, dv, p.anio))
 
 
+class PedidoDjDetalle(PedidoAnioTributario):
+    formularios: list[int] | None = Field(None, max_length=20, description="Solo estas DJ (ej. [1947, 1948]); por defecto, todas")
+
+
+@router.post("/dj/detalle")
+def dj_detalle(p: PedidoDjDetalle, request: Request):
+    """Contenido de las DJ de renta presentadas en el año tributario: por DJ, folio, estado y sus secciones con un registro
+    por informado (Sección B), p. ej. la 1947 con base imponible, retiros y PPM de cada propietario. Solo para el RUT de
+    login. Toma la presentación vigente de cada DJ (la última aceptada)."""
+    return _extraer(request, p, lambda s, rut, dv: dj.detalle(s, rut, dv, p.anio, p.formularios))
+
+
 @router.post("/dj/terceros")
 def dj_terceros(p: PedidoAnioTributario, request: Request):
     """Información que terceros informaron al SII sobre el contribuyente para el año tributario (base de la

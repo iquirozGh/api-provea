@@ -209,7 +209,13 @@ updateBorradorInternet, updateCompletarAntecedentesInternet (las pruebas fallan 
   (respuesta `{metaData:{errors}, data}`); antes, un GET a `/djconsultarentaui/internet/`. `obtenerPeriodo` (POST vacío) →
   AT vigente. Respuestas a veces con mojibake y guiones invisibles (U+00AD): `dj._texto`.
 - Escritura que NUNCA se llama: `anularDJ`, `createMessage`, `updateMessage` (`dj._PERMITIDOS`). Por explorar:
-  `getDjHistorial`, `getDjObservacion`, `getObsInconsistencia`, `getCertificado`, `getDjIntegralAnualDetalle`.
+  `getDjHistorial`, `getDjObservacion`, `getObsInconsistencia`, `getCertificado`.
+- **Contenido** (`POST /v1/sii/dj/detalle` {anio, formularios?}, 27-nov): `getDjIntegralAnualDetalle` {periodo:"AAAA", rut, dv} →
+  DJ del AT con sus presentaciones (key, folio, estado, fecha, mes); se toma la vigente (última aceptada) y `getDjDetalle`
+  {periodo: AT + mes ("00" si es anual), rut, dv, dj, key, page:1, seccion:"", tipoConsulta:1} → `listDetalle[«SECCIÓN B»]`
+  (tabla normal, `dj._aplanar`; el RUT viene en 3 celdas y `_registros` lo une). `getDjResumen` trae los totales DENTRO de
+  filas «cabecera» (no se usa). Exploración: `lab/explorar_dj_detalle.py` (baja el código de la app o llama un método de
+  lectura; clave por keyring de ContaBach). Validado con 77.797.991-4 (DJ 1947 AT 2024-2026).
 
 ## Mi SII: secciones exploradas (2026-11-02)
 
