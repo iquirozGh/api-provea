@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security import requiere_cliente
-from services.sii import (bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, peticiones, rcv, rcv_acciones, situacion,
+from services.sii import (bhe_emision, bte, declaracion, dj, f29, giros, honorarios, integral, perfil, peticiones, rcv, rcv_acciones, situacion, termino_giro,
                           ventas_diarias)
 from services.sii.rut import separar_rut
 from services.sii.gestor import gestor
@@ -172,6 +172,15 @@ def peticiones_administrativas(p: Credencial, request: Request):
     texto de la solicitud, estado actual, funcionario asignado e historial de estados, más el catálogo de estados.
     Solo para el RUT de login. Solo lectura: no crea, retira ni modifica peticiones."""
     return _extraer(request, p, lambda s, rut, dv: peticiones.peticiones(s, rut, dv))
+
+
+@router.post("/termino-giro/estado")
+def termino_giro_estado(p: Credencial, request: Request):
+    """Estado del término de giro en el SII («Consulta de Término de Giro»): la declaración presentada (fechas, código de
+    estado), el texto oficial de su situación, la etapa (guardada, enviada_sin_pago, impuesto_por_pagar, asignada,
+    actuaciones_pendientes, en_aprobacion, finalizada, anulada), el funcionario o la unidad asignada y las observaciones.
+    `declaracion` = null si el RUT no tiene término de giro. Solo para el RUT de login. Solo lectura."""
+    return _extraer(request, p, lambda s, rut, dv: termino_giro.estado(s, rut, dv))
 
 
 @router.post("/f29/declaracion")

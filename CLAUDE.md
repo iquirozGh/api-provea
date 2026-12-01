@@ -39,6 +39,7 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/ventas-diarias` | Boletas (35/38/39/41) y comprobantes de pago (48) por día, por tipo y del mes |
 | POST | `/v1/sii/giros/multas` | Giros de multas vigentes (sin período); solo RUT de login |
 | POST | `/v1/sii/peticiones` | Peticiones Administrativas (GWT v5 `sispadinternet`): folio, materia, texto, estado, funcionario, historial + catálogo de estados; solo RUT de login; SOLO LECTURA |
+| POST | `/v1/sii/termino-giro/estado` | Término de giro (GWT v7 `sistgiInternet`): declaración (fechas, código E01-E15), etapa, texto oficial del estado, funcionario/unidad, observaciones; `declaracion` null = sin término de giro; solo RUT de login; SOLO LECTURA |
 | POST | `/v1/sii/giros/impuestos` | `{anio?, anios=7}` → giros de impuestos F29/F50 (GWT `rfiInternet`, una llamada por año): período, folio, formulario/asociado, emisión, vencimiento, estado, `saldo`, montos (giro, reajustes, intereses y multas, total con recargo), conceptos, eventos y detalle con glosas; `con_saldo`, `total_saldo`. Solo RUT de login |
 | POST | `/v1/sii/f29/integral` | `{hasta?, anios=7}` → Consulta Integral del F29 (GWT `sifmConsultaInternet`): por mes, declaración vigente (folio, fecha, con/sin pago) y estado de fiscalización (`O` sin observaciones, `Y`/`I`/`J`/`NFP`/`NFPG` con observaciones, `ND`/`-` debe declarar…) con el texto del SII; `con_observaciones`, `sin_declaracion` (hasta el período vigente). Solo RUT de login |
 | POST | `/v1/sii/f29/declaracion` | `{periodo, folio?, con_html?}` → F29 declarado (vigente o el folio pedido): folio, `cod_int`, estado, tipo de ingreso, fechas de presentación y envío a Tesorería y TODOS los códigos declarados (también internos 8xxx/9xxx) desde el XML de `findDeclaracionesByFolio` (GWT rfi); `con_html` = «Formulario Completo» del SII. 404 `sii_sin_declaracion`. Solo RUT de login |
@@ -259,3 +260,13 @@ F074.IPC.VAR.Z.2023.C.M; responde en latin-1), credencial `BCCH_USER`/`BCCH_PASS
 fecha futura no publicada → último publicado con `exacto=false` (el BCCh publica la UF hasta el día 9 del mes
 siguiente). Caché `tb_indicador` (migración 003) solo de valores exactos. Rutas: `GET /v1/indicadores/{uf|dolar|utm|ipc}?fecha=`
 y `GET /v1/indicadores?fecha=` (los cuatro). Lo usa el portal para la UF de los cobros.
+
+
+## Estado del término de giro (`services/sii/termino_giro.py`, 1-dic-2026)
+App «Consulta de Término de Giro» `https://www4.sii.cl/sistgiInternet/?opc=con`: GWT **2.5.1** (protocolo v7,
+`gwt.modulo(cliente, "https://www4.sii.cl/sistgiInternet/", "sistgi")`; abrir antes `?opc=con`). `LECTURA` =
+getDeclaracionByRut(Integer rut, String dv), getMensajeSituacion(String id, String MTGxxxx),
+obtieneFuncionarioAsignado(String TOKEN-cookie, Integer id, Integer rut), getObservacionesPostValidacion(String id).
+TgiDeclarTo sin toString: se lee por posición (c4 creada, c5 término, c6 inicio ejercicio, c7 presentación, c9 id, c12 rut,
+c19 estado) y se valida. Estado → mensaje (`MENSAJES`, tabla de la app) → etapa (`ETAPAS`). Sin término de giro → null.
+Escritura (guardarEnviarTramite, finalizarTramite, insertarDeclaracionTgi, insertTgiEvento, anularAlerta…) PROHIBIDA.
