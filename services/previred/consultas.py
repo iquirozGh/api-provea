@@ -7,7 +7,7 @@ import re
 
 from pypdf import PdfReader, PdfWriter
 
-from services.previred.sesion import PreviredSinEmpresa, PreviredSinPlanillas, SesionPrevired, campos
+from services.previred.sesion import PreviredDatosEmpresa, PreviredSesionPerdida, PreviredSinEmpresa, PreviredSinPlanillas, SesionPrevired, campos
 from services.sii.rut import calcular_dv, separar_rut
 
 BARRA = "/wEmpresas/include/barra_menu_empresa.jsp"        # menú lateral (AJAX): trae web_funcionalidad y compañía
@@ -97,16 +97,39 @@ def deudas(s: SesionPrevired) -> dict:
     return salida
 
 
-def _entrar(s: SesionPrevired, listado: str, rut: str, division: str) -> None:
-    s.paso("prgseleccionmodalidad", listado, web_rut_pagador=rut, web_cod_division=division)
-    s.paso("prglistadonominasremuneraciones")
+REINGRESOS = 2                          # por recorrido (el freno permite 4 ingresos por minuto)
+ACTUALIZAR_DATOS = re.compile(r"Actualizaci(?:&oacute;|ó|o)n Datos de Empresa", re.I)
 
 
-def _pagadas(s: SesionPrevired, periodo: str) -> tuple[dict, list[dict]]:
+def _en_empresa(pagina: str, rut: str) -> bool:
+    """Las pantallas de una empresa llevan su RUT (cuerpo) en `web_rut_pagador`. Previred a veces devuelve otra página
+    sin avisar (p. ej. el listado): sin esta marca se leería como «sin nóminas»."""
+    return (campos(pagina).get("web_rut_pagador") or "").strip() == rut
+
+
+def _entrar(s: SesionPrevired, listado: str, rut: str, division: str) -> str:
+    """Abre las nóminas de la empresa; si Previred devuelve otra página, vuelve al listado y reintenta una vez.
+    Devuelve el listado vigente (por si se recargó)."""
+    for intento in range(2):
+        if intento:
+            listado = s.paso("prglistadoempresas")
+        s.paso("prgseleccionmodalidad", listado, web_rut_pagador=rut, web_cod_division=division)
+        if ACTUALIZAR_DATOS.search(s.pagina):
+            raise PreviredDatosEmpresa("Previred pide actualizar los datos de la empresa antes de mostrar sus nóminas "
+                                       "(hacerlo en previred.com).")
+        s.paso("prglistadonominasremuneraciones")
+        if _en_empresa(s.pagina, rut):
+            return listado
+    raise PreviredSesionPerdida(f"Previred no abrió las nóminas de la empresa {rut} (devolvió otra página).")
+
+
+def _pagadas(s: SesionPrevired, periodo: str, rut: str) -> tuple[dict, list[dict]]:
     """Desde la pantalla de nóminas: abre «Planillas pagadas», trae los campos del menú lateral (sin ellos Previred
     devuelve la lista de nóminas vacía) y busca cada nómina pagada del período."""
     vigente = leer_periodo_vigente(s.pagina) or periodo
     pp = s.paso("prgconsultaplanillaspagadas", periodo_busqueda=vigente, web_tipo_institucion="")
+    if not _en_empresa(pp, rut):
+        raise PreviredSesionPerdida(f"Previred no abrió las planillas pagadas de la empresa {rut} (devolvió otra página).")
     base = campos(pp) | campos(s.fragmento(BARRA, campos(pp)))
     nominas = []
     for id_nomina, nombre in leer_opciones(s.ajax("prgnominaspagadasperiodorem", base, periodo_busqueda=periodo)):
@@ -131,24 +154,39 @@ def remuneraciones(s: SesionPrevired, periodo: str, ruts: list[str] | None = Non
     if ruts:
         pedidos = {separar_rut(r)[0] for r in ruts}
         lista = [e for e in lista if e["rut"].split("-")[0] in pedidos]
-    salida = []
+    salida, reingresos = [], 0
     for e in lista:
-        fila = dict(e)
-        try:
-            _entrar(s, listado, e["rut"].split("-")[0], e["division"])
-            fila["periodo_vigente"] = leer_periodo_vigente(s.pagina)
-            fila["por_pagar"] = leer_nominas_actuales(s.pagina)
-            _, nominas = _pagadas(s, periodo)
-            fila["pagadas"] = _sin_internos(nominas)
-            fila["total_pagado"] = sum(n["total"] for n in nominas)
-        except Exception as exc:  # noqa: BLE001  (una empresa con problemas no corta las demás)
-            fila["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        rut = e["rut"].split("-")[0]
+        while True:
+            fila = dict(e)
+            try:
+                listado = _entrar(s, listado, rut, e["division"])
+                fila["periodo_vigente"] = leer_periodo_vigente(s.pagina)
+                fila["por_pagar"] = leer_nominas_actuales(s.pagina)
+                _, nominas = _pagadas(s, periodo, rut)
+                fila["pagadas"] = _sin_internos(nominas)
+                fila["total_pagado"] = sum(n["total"] for n in nominas)
+            except PreviredSesionPerdida as exc:
+                if reingresos < REINGRESOS:                       # sesión trabada o cortada: entrar de nuevo y repetir
+                    reingresos += 1
+                    try:
+                        s.reabrir()
+                        listado = s.pagina
+                        continue
+                    except Exception as exc2:  # noqa: BLE001
+                        fila["error"] = f"{type(exc2).__name__}: {str(exc2)[:200]}"
+                        salida.append(fila)
+                        return {"periodo": periodo, "empresas": salida, "reingresos": reingresos}
+                fila["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            except Exception as exc:  # noqa: BLE001  (una empresa con problemas no corta las demás)
+                fila["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            break
         salida.append(fila)
         try:
             listado = s.paso("prglistadoempresas")
         except Exception:  # noqa: BLE001  (sin listado no se puede seguir: se entrega lo leído)
             break
-    return {"periodo": periodo, "empresas": salida}
+    return {"periodo": periodo, "empresas": salida, "reingresos": reingresos}
 
 
 def planillas_pdf(s: SesionPrevired, rut: str, division: str, periodo: str, folios: list[str] | None = None) -> tuple[bytes, list[dict]]:
@@ -158,7 +196,7 @@ def planillas_pdf(s: SesionPrevired, rut: str, division: str, periodo: str, foli
     if not e:
         raise PreviredSinEmpresa("La empresa no está entre los empleadores de este usuario de Previred.")
     _entrar(s, s.pagina, cuerpo, e["division"])
-    _, nominas = _pagadas(s, periodo)
+    _, nominas = _pagadas(s, periodo, cuerpo)
     salida, incluidas = PdfWriter(), []
     for n in nominas:
         for p in n["planillas"]:

@@ -74,6 +74,11 @@ class PreviredSesionPerdida(ErrorPrevired):
     codigo = "previred_sesion_perdida"
 
 
+class PreviredNoAtiende(PreviredSesionPerdida):
+    """«En estos momentos no lo podemos atender»: la sesión queda trabada (todo lo que sigue falla) → reingresar."""
+    codigo = "previred_no_atiende"
+
+
 class PreviredSinEmpresa(ErrorPrevired):
     codigo = "previred_sin_empresa"
 
@@ -82,7 +87,14 @@ class PreviredSinPlanillas(ErrorPrevired):
     codigo = "previred_sin_planillas"
 
 
+class PreviredDatosEmpresa(ErrorPrevired):
+    """Previred exige confirmar los datos de la empresa («Actualización Datos de Empresa») antes de mostrar sus nóminas.
+    Es una pantalla de escritura: la API no la toca; lo hace el usuario en el sitio."""
+    codigo = "previred_datos_empresa"
+
+
 _PATRON_BLOQUEO = re.compile(r"bloquead", re.I)
+_PATRON_NO_ATIENDE = re.compile(r"no lo podemos\s+atender", re.I)
 _PATRON_CLAVE_MALA = re.compile(
     r"(clave|contrase.a)[^<]{0,60}(incorrect|inv.lid|err.ne|no (es|son) (v.lid|correct))"
     r"|(incorrect|inv.lid|err.ne)[^<]{0,40}(clave|contrase.a)|(rut|clave)[^<]{0,40}no coincide", re.I)
@@ -230,7 +242,16 @@ class SesionPrevired:
         if es_login(pagina):
             client.close()
             raise PreviredSesionPerdida("Previred no abrió el módulo tras el ingreso.")
-        return cls(client, accion, pagina)
+        s = cls(client, accion, pagina)
+        s._reingreso = (rut, clave, modulo)                     # solo en memoria, para `reabrir`
+        return s
+
+    def reabrir(self) -> None:
+        """Cierra esta sesión y entra de nuevo (mismo módulo): para seguir tras una sesión trabada o cortada."""
+        rut, clave, modulo = self._reingreso
+        self.cerrar()
+        nueva = SesionPrevired.iniciar(rut, clave, modulo)
+        self.client, self.accion, self.pagina = nueva.client, nueva.accion, nueva.pagina
 
     @property
     def url(self) -> str:
@@ -245,6 +266,8 @@ class SesionPrevired:
         t = texto(r)
         if es_login(t):
             raise PreviredSesionPerdida("Previred cerró la sesión a mitad de la consulta.")
+        if _PATRON_NO_ATIENDE.search(t):
+            raise PreviredNoAtiende("Previred respondió «En estos momentos no lo podemos atender».")
         return t
 
     def paso(self, req: str, base: str | dict | None = None, **extra) -> str:
@@ -291,6 +314,8 @@ class SesionPrevired:
         return r.content if r.content[:4] == b"%PDF" else None
 
     def cerrar(self) -> None:
+        if self.client.is_closed:                               # p. ej. un `reabrir` cuyo nuevo ingreso falló
+            return
         try:
             self.client.post(self.url, data=campos(self.pagina) | {"reqName": "prglogoff"})
         except httpx.HTTPError:

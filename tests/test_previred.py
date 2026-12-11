@@ -19,11 +19,12 @@ LISTADO = """<form id="form1"><input type="hidden" id="web_rut_pagador" name="we
 <tr><td>76.222.333-3</td><td>FERRETERIA DEL SUR LIMITADA</td><td><button id="empresa#76222333#00#false" class="ingresar">Ingresar</button></td></tr>
 </table>"""
 NOMINAS = """<form id="form1"><input type="hidden" id="web_periodo" name="web_periodo" value="202611"/>
-<input type="hidden" id="web_rut_pagador" name="web_rut_pagador" value="11111111"/></form><table>
+<input type="hidden" id="web_rut_pagador" name="web_rut_pagador" value="{rut}"/></form><table>
 <tr><td><input type="checkbox" name="web_check_nominas#900" id="web_check_nominas#900" value="900"/></td>
 <td> REMUNERACIONES </td><td> Rem </td><td><div id="texto_total#900"><div><strong>$ 20.084</strong></div></div></td>
 <td><a id="elimina#900#16#1">Eliminar</a></td></tr></table>"""
-PP = '<form id="form1"><input type="hidden" id="web_periodo" name="web_periodo" value="202611"/></form>'
+PP = '<form id="form1"><input type="hidden" id="web_periodo" name="web_periodo" value="202611"/>' \
+     '<input type="hidden" id="web_rut_pagador" name="web_rut_pagador" value="{rut}"/></form>'
 BARRA = '<input type="hidden" id="web_funcionalidad" value="REMUNERACIONES"/><input type="hidden" id="web_opcion_item" value="nominas_actuales"/>'
 NOMINAS_PAGADAS = '<select id="combo_nominas"><option value="-1">Seleccione</option><option value="777">REMUNERACIONES</option></select>'
 RESULTADO = """<input type="hidden" id="web_id_nomina" value="777"/><table>
@@ -52,6 +53,8 @@ class Previred:
 
     def __init__(self, clave_ok="Clave.123", roles=ROLES):
         self.clave_ok, self.roles, self.pedidos, self.pdf_folio = clave_ok, roles, [], None
+        self.rut, self.fallas, self.actualizar = "", {}, set()
+        self.trabar, self.trabada = set(), False  # trabar: RUT en que la sesión queda en «no lo podemos atender» hasta reingresar          # fallas: {rut: n.º de veces que Previred devuelve el listado en vez de las nóminas}
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         datos = {k: v[0] for k, v in parse_qs(req.content.decode()).items()} if req.method == "POST" else {}
@@ -63,6 +66,7 @@ class Previred:
             return httpx.Response(200, text=LOGIN)
         if req.url.path == "/wPortal/CtrlFce":
             if prg == "prgloginvalidaexpiracion":
+                self.trabada = False
                 return httpx.Response(200, text=self.roles if datos.get("web_password") == self.clave_ok else
                                       LOGIN + "<div class='error'>RUT o clave incorrecta</div>")
             return httpx.Response(200, text="ok")
@@ -77,13 +81,26 @@ class Previred:
                 return httpx.Response(200, text="/CtrlPdf")
             return httpx.Response(200, content=_pdf(2), headers={"content-type": "application/pdf"})
         if req.url.path in ("/wEmpresas/CtrlFce", "/wDeudas/CtrlFce"):
+            if prg == "prglistadonominasremuneraciones" and self.rut in self.trabar:
+                self.trabar.discard(self.rut)
+                self.trabada = True
+            if self.trabada and prg != "prglogoff":
+                return httpx.Response(200, text="<h1>PREVIRED</h1>En estos Momentos no lo podemos Atender <a>REINTENTAR</a>")
             if prg == "prgnominaspagadasperiodorem":
                 assert datos.get("web_funcionalidad") == "REMUNERACIONES"       # sin el menú lateral Previred la da vacía
                 return httpx.Response(200, text=NOMINAS_PAGADAS if datos.get("periodo_busqueda") == "202610" else "<select></select>")
             if prg == "prgconsultaplanillaspagadas" and datos.get("web_id_nomina"):
                 return httpx.Response(200, text=RESULTADO)
+            if prg == "prgseleccionmodalidad":
+                self.rut = datos.get("web_rut_pagador", "")
+                if self.rut in self.actualizar:
+                    return httpx.Response(200, text="<h2>Actualizaci&oacute;n Datos de Empresa</h2><form id='form1'></form>")
+            if prg == "prglistadonominasremuneraciones" and self.fallas.get(self.rut):
+                self.fallas[self.rut] -= 1
+                return httpx.Response(200, text=LISTADO)
             pagina = {"prglogin": LISTADO, "prglistadoempresas": LISTADO, "prgseleccionmodalidad": "<form id='form1'></form>",
-                      "prglistadonominasremuneraciones": NOMINAS, "prgconsultaplanillaspagadas": PP}.get(prg, "<form id='form1'></form>")
+                      "prglistadonominasremuneraciones": NOMINAS.replace("{rut}", self.rut),
+                      "prgconsultaplanillaspagadas": PP.replace("{rut}", self.rut)}.get(prg, "<form id='form1'></form>")
             return httpx.Response(200, text=pagina)
         return httpx.Response(404, text="?")
 
@@ -123,6 +140,36 @@ def test_remuneraciones_un_ingreso(cliente, token, previred):
         "tipo": "AFP", "institucion": "Habitat", "folio": "2002202611002", "total": 10490}
     assert sum(1 for p in previred.pedidos if p[1] == "prgloginvalidaexpiracion") == 1
     assert previred.pedidos[-1][1] == "prglogoff"                                # cierra la sesión del módulo
+
+
+def test_pagina_equivocada_reintenta_y_si_no_es_error(cliente, token, previred):
+    """Previred a veces devuelve el listado en vez de las nóminas: se reintenta una vez; si sigue, error de esa empresa
+    (nunca «sin nóminas», que el portal tomaría como dato)."""
+    previred.fallas = {"11111111": 1, "76222333": 2}                  # 1: basta reintentar; 2: hace falta reingresar
+    r = cliente.post("/v1/previred/remuneraciones", headers={"Authorization": f"Bearer {token}"}, json=_cuerpo(periodo="202610")).json()
+    e = r["empresas"]
+    assert e[0]["por_pagar"][0]["total"] == 20084 and e[0]["total_pagado"] == 13626 and "error" not in e[0]
+    assert "error" not in e[1] and r["reingresos"] == 1
+    sesion.reiniciar()                                                  # (freno: 4 ingresos por minuto)
+    previred.fallas = {"76222333": 99}                                  # nunca abre: error tras 2 reingresos
+    e = cliente.post("/v1/previred/remuneraciones", headers={"Authorization": f"Bearer {token}"}, json=_cuerpo(periodo="202610")).json()["empresas"]
+    assert "error" not in e[0] and "PreviredSesionPerdida" in e[1]["error"] and "por_pagar" not in e[1]
+
+
+def test_sesion_trabada_reingresa_y_sigue(cliente, token, previred):
+    """«No lo podemos atender» deja la sesión trabada: se vuelve a ingresar y se repite esa empresa."""
+    previred.trabar = {"11111111"}
+    r = cliente.post("/v1/previred/remuneraciones", headers={"Authorization": f"Bearer {token}"}, json=_cuerpo(periodo="202610")).json()
+    assert all("error" not in e for e in r["empresas"]) and r["empresas"][0]["por_pagar"][0]["total"] == 20084
+    assert r["reingresos"] == 1 and sum(1 for p in previred.pedidos if p[1] == "prgloginvalidaexpiracion") == 2
+
+
+def test_empresa_con_datos_por_actualizar(cliente, token, previred):
+    """La pantalla obligatoria «Actualización Datos de Empresa» se informa y NO se toca (es de escritura)."""
+    previred.actualizar = {"76222333"}
+    e = cliente.post("/v1/previred/remuneraciones", headers={"Authorization": f"Bearer {token}"}, json=_cuerpo(periodo="202610")).json()["empresas"]
+    assert "error" not in e[0] and "PreviredDatosEmpresa" in e[1]["error"]
+    assert sum(1 for p in previred.pedidos if p[1] == "prgseleccionmodalidad") == 2       # sin reintento
 
 
 def test_deudas_y_empresas(cliente, token, previred):

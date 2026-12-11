@@ -277,6 +277,14 @@ Escritura (guardarEnviarTramite, finalizarTramite, insertarDeclaracionTgi, inser
 
 ## Previred (`services/previred/`, 11-dic-2026)
 
+**Trampas de navegación (11-dic, vistas en prod):** (1) Previred a veces devuelve OTRA página (el listado) al pedir las
+nóminas, sin error: se leía como «sin nóminas» y el portal guardaba vacíos. Toda pantalla de empresa lleva su RUT en
+`web_rut_pagador`: `_entrar` lo verifica, reintenta una vez desde el listado y si no → `PreviredSesionPerdida` (error
+de esa empresa, el portal no pisa lo guardado). (2) Empresas con «Actualización Datos de Empresa» pendiente: Previred
+no muestra sus nóminas hasta confirmar los datos (pantalla de ESCRITURA, prohibida) y seguir de largo deja la sesión
+en «En estos momentos no lo podemos atender» para las siguientes → se detecta tras `prgseleccionmodalidad` y se
+informa `PreviredDatosEmpresa` (409) sin reintentar.
+
 Sin API oficial: HTTP puro, explorado con `lab/explorar_previred*.py` (clave del usuario en el keyring de Windows
 `provea_previred`, solo para explorar; en producción la clave vive en la bóveda del portal, credencial del estudio
 `previred`). **Solo lectura**: nunca `prgmaletinpagoatrasado` (arma pago), `prgactualizadatospagador` (modifica),
