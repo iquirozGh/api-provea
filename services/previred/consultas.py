@@ -1,0 +1,180 @@
+"""Consultas de Previred (solo lectura). Lectores puros (`leer_*`, probados con HTML de ejemplo) + recorridos con una
+sesión abierta. No guardan nada: devuelven.
+"""
+import html
+import io
+import re
+
+from pypdf import PdfReader, PdfWriter
+
+from services.previred.sesion import PreviredSinEmpresa, PreviredSinPlanillas, SesionPrevired, campos
+from services.sii.rut import calcular_dv, separar_rut
+
+BARRA = "/wEmpresas/include/barra_menu_empresa.jsp"        # menú lateral (AJAX): trae web_funcionalidad y compañía
+
+
+def _limpio(fragmento: str) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragmento or ""))).strip()
+
+
+def _monto(t: str) -> int | None:
+    m = re.search(r"\$\s*([\d.]+)", t or "")
+    return int(m.group(1).replace(".", "")) if m else None
+
+
+# ── Lectores ─────────────────────────────────────────────────────────
+def leer_empresas(pagina: str) -> list[dict]:
+    """Listado de empleadores: botón `empresa#RUT#DIVISION#veDNP` y la razón social en la misma fila."""
+    salida = []
+    for fila in re.findall(r"<tr.*?</tr>", pagina or "", re.S | re.I):
+        m = re.search(r'id="empresa#(\d+)#([^#"]*)#(true|false)"', fila)
+        if not m:
+            continue
+        celdas = [_limpio(c) for c in re.findall(r"<td.*?</td>", fila, re.S | re.I)]
+        rut_txt = next((c for c in celdas if re.fullmatch(r"[\d.]+-[\dkK]", c)), None)
+        razon = next((c for c in celdas if c and c != rut_txt and not re.fullmatch(r"(Ingresar|Modificar|Eliminar|\s)*", c)), None)
+        salida.append({"rut": f"{m.group(1)}-{calcular_dv(m.group(1))}", "division": m.group(2).strip(), "razon_social": razon,
+                       "ve_dnp": m.group(3) == "true"})
+    return salida
+
+
+def leer_nominas_actuales(pagina: str) -> list[dict]:
+    """Nóminas del período vigente (por pagar): checkbox `web_check_nominas#ID`, nombre, tipo y total."""
+    salida = []
+    for fila in re.findall(r"<tr.*?</tr>", pagina or "", re.S | re.I):
+        m = re.search(r'id="web_check_nominas#(\d+)"', fila)
+        if not m:
+            continue
+        celdas = [_limpio(c) for c in re.findall(r"<td.*?</td>", fila, re.S | re.I)]
+        total = re.search(rf'id="texto_total#{m.group(1)}".*?\$\s*([\d.]+)', fila, re.S)
+        salida.append({"id": m.group(1), "nombre": celdas[1] if len(celdas) > 1 else None,
+                       "tipo": celdas[2] if len(celdas) > 2 else None,
+                       "total": int(total.group(1).replace(".", "")) if total else None})
+    return salida
+
+
+def leer_periodo_vigente(pagina: str) -> str | None:
+    m = re.search(r'id="web_periodo"[^>]*value="(\d{6})"', pagina or "") or re.search(r'value="(\d{6})"[^>]*id="web_periodo"', pagina or "")
+    return m.group(1) if m else None
+
+
+def leer_opciones(fragmento: str) -> list[tuple[str, str]]:
+    return [(v, _limpio(t)) for v, t in re.findall(r'<option[^>]*value="([^"]*)"[^>]*>(.*?)</option>', fragmento or "", re.S | re.I)
+            if v not in ("", "-1")]
+
+
+def leer_planillas(pagina: str) -> list[dict]:
+    """Resultado de «Planillas pagadas»: encabezado por tipo (SEGURO SOCIAL, AFP, ISAPRE…) y una fila por planilla
+    con institución, folio, total pagado e id para el PDF (`planilla_individual#folio#gravamenes#cifrado#institución`)."""
+    salida, tipo = [], None
+    for fila in re.findall(r"<tr.*?</tr>", pagina or "", re.S | re.I):
+        m = re.search(r'id="planilla_individual#([^#"]*)#([^#"]*)#([^#"]*)#([^"]*)"', fila)
+        if m:
+            labels = [_limpio(x) for x in re.findall(r"<label>(.*?)</label>", fila, re.S | re.I)]
+            salida.append({"tipo": tipo, "institucion": (labels[0] if labels else None) or m.group(4).strip(),
+                           "folio": m.group(1).strip(), "total": _monto(_limpio(fila)),
+                           "_pdf": (m.group(1).strip(), m.group(2).strip(), m.group(3).strip(), m.group(4).strip())})
+            continue
+        cabecera = re.search(r"<span[^>]*>\s*<strong>([^<]+)</strong>\s*</span>", fila)
+        if cabecera and _monto(_limpio(fila)) is not None:
+            tipo = _limpio(cabecera.group(1))
+    return salida
+
+
+# ── Recorridos ───────────────────────────────────────────────────────
+def empresas(s: SesionPrevired) -> list[dict]:
+    return leer_empresas(s.pagina)
+
+
+def deudas(s: SesionPrevired) -> dict:
+    """Módulo Deudas: empleadores con deudas pendientes, con pagos de deudas/regularizaciones y con DNPA."""
+    salida = {}
+    for clave, ruta in (("deudas", "verDeudas"), ("pagos", "verPagos"), ("dnpa", "verDNPA")):
+        js = s.get_json(f"/wDeudas/rest/Deudas/ListadoEmpresas/{ruta}/")
+        salida[clave] = [{"rut": f"{p.get('rutPagador')}-{p.get('dvPagador')}", "division": p.get("codDivision"),
+                          "razon_social": p.get("razonSocial"), "empleados": p.get("numeroEmpleados")}
+                         for p in (js.get("pagadores") or [])]
+    return salida
+
+
+def _entrar(s: SesionPrevired, listado: str, rut: str, division: str) -> None:
+    s.paso("prgseleccionmodalidad", listado, web_rut_pagador=rut, web_cod_division=division)
+    s.paso("prglistadonominasremuneraciones")
+
+
+def _pagadas(s: SesionPrevired, periodo: str) -> tuple[dict, list[dict]]:
+    """Desde la pantalla de nóminas: abre «Planillas pagadas», trae los campos del menú lateral (sin ellos Previred
+    devuelve la lista de nóminas vacía) y busca cada nómina pagada del período."""
+    vigente = leer_periodo_vigente(s.pagina) or periodo
+    pp = s.paso("prgconsultaplanillaspagadas", periodo_busqueda=vigente, web_tipo_institucion="")
+    base = campos(pp) | campos(s.fragmento(BARRA, campos(pp)))
+    nominas = []
+    for id_nomina, nombre in leer_opciones(s.ajax("prgnominaspagadasperiodorem", base, periodo_busqueda=periodo)):
+        r = s.ajax("prgconsultaplanillaspagadas", base, web_primera_vez="true", web_mes=periodo[4:], web_year=periodo[:4],
+                   web_tipo_institucion="", web_institucion="", web_tipo_busqueda="0", web_id_nomina=id_nomina,
+                   periodo_busqueda=periodo)
+        planillas = leer_planillas(r)
+        nominas.append({"id": id_nomina, "nombre": nombre, "planillas": planillas, "_base": campos(r),
+                        "total": sum(p["total"] or 0 for p in planillas)})
+    return base, nominas
+
+
+def _sin_internos(nominas: list[dict]) -> list[dict]:
+    return [{k: v for k, v in n.items() if k != "_base"} | {"planillas": [{k: v for k, v in p.items() if k != "_pdf"}
+                                                                          for p in n["planillas"]]} for n in nominas]
+
+
+def remuneraciones(s: SesionPrevired, periodo: str, ruts: list[str] | None = None) -> dict:
+    """Por empresa: nóminas por pagar del período vigente y planillas pagadas de `periodo`. Una sola sesión."""
+    listado = s.pagina
+    lista = leer_empresas(listado)
+    if ruts:
+        pedidos = {separar_rut(r)[0] for r in ruts}
+        lista = [e for e in lista if e["rut"].split("-")[0] in pedidos]
+    salida = []
+    for e in lista:
+        fila = dict(e)
+        try:
+            _entrar(s, listado, e["rut"].split("-")[0], e["division"])
+            fila["periodo_vigente"] = leer_periodo_vigente(s.pagina)
+            fila["por_pagar"] = leer_nominas_actuales(s.pagina)
+            _, nominas = _pagadas(s, periodo)
+            fila["pagadas"] = _sin_internos(nominas)
+            fila["total_pagado"] = sum(n["total"] for n in nominas)
+        except Exception as exc:  # noqa: BLE001  (una empresa con problemas no corta las demás)
+            fila["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        salida.append(fila)
+        try:
+            listado = s.paso("prglistadoempresas")
+        except Exception:  # noqa: BLE001  (sin listado no se puede seguir: se entrega lo leído)
+            break
+    return {"periodo": periodo, "empresas": salida}
+
+
+def planillas_pdf(s: SesionPrevired, rut: str, division: str, periodo: str, folios: list[str] | None = None) -> tuple[bytes, list[dict]]:
+    """PDF oficial de las planillas pagadas del período (todas o las de `folios`), unidas en un solo archivo."""
+    cuerpo = separar_rut(rut)[0]
+    e = next((x for x in leer_empresas(s.pagina) if x["rut"].split("-")[0] == cuerpo and (not division or x["division"] == division)), None)
+    if not e:
+        raise PreviredSinEmpresa("La empresa no está entre los empleadores de este usuario de Previred.")
+    _entrar(s, s.pagina, cuerpo, e["division"])
+    _, nominas = _pagadas(s, periodo)
+    salida, incluidas = PdfWriter(), []
+    for n in nominas:
+        for p in n["planillas"]:
+            if folios and p["folio"] not in folios:
+                continue
+            folio, grav, cifrado, institucion = p["_pdf"]
+            base = n["_base"] | {"web_glosa_institucion": institucion, "web_folios_gravamenes_impresion": f"{folio},{grav}"}
+            extra = "&pdf_conGravamenes=1" if grav == "1" else ""
+            contenido = s.pdf(f"&pdf_tipoPdf=PLANILLA_NORMAL&pdf_folio={cifrado}&pdf_pdfValido=1&pdf_modo=0{extra}", base)
+            if not contenido:
+                continue
+            for pagina in PdfReader(io.BytesIO(contenido)).pages:
+                salida.add_page(pagina)
+            incluidas.append({"tipo": p["tipo"], "institucion": p["institucion"], "folio": folio, "total": p["total"]})
+    if not incluidas:
+        raise PreviredSinPlanillas(f"Previred no tiene planillas pagadas de {periodo[4:]}-{periodo[:4]} para esta empresa.")
+    buf = io.BytesIO()
+    salida.write(buf)
+    return buf.getvalue(), incluidas

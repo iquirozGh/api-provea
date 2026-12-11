@@ -55,6 +55,10 @@ sus sistemas (el futuro portal y ContaBach); no se vende a terceros.
 | POST | `/v1/sii/bhe/pdf` | PDF de una boleta por `codigo_barras`, con la sesión del EMISOR |
 | POST | `/v1/sii/rcv/tipo-compra` | **ESCRIBE**: cambia el tipo de compra `{periodo, documentos:[{tipo_doc, folio, rut_contraparte}]≤50, tipo_compra 1-7, confirmo_cambio: true}` (1 Del Giro · 2 Supermercados · 3 Bienes Raíces · 4 Activo Fijo · 5 IVA Uso Común · 6 IVA no Recuperable · 7 No Corresp. Incluir). App `complementoscvui` (`obtieneDetalleDocumento` → `cambiaTipoCompra`, `conversationId` = cookie TOKEN); relee cada documento antes (idempotente) → `cambiado`/`sin_cambio`/`rechazado`/`no_encontrado`/`incierto` por documento. Lista cerrada de métodos en `services/sii/rcv_acciones.py` |
 | POST | `/v1/sii/rcv/aceptar` | **ESCRIBE, IRREVERSIBLE**: acepta compras pendientes `{periodo, documentos≤25, evento:"ERM", confirmo_aceptacion: true}` (acuse de recibo Ley 19.983: factura cedible/mérito ejecutivo, ya no se puede reclamar). `ingresarAceptacionReclamoDocs` del RCV (`dteAcuRe` + `rutAutenticado`); lee «Pendientes» antes (solo envía lo que está ahí) y después (lo que ya no está = aceptado) → `aceptado`/`no_pendiente`/`rechazado`/`incierto` |
+| POST | `/v1/previred/empresas` | Previred: empleadores del usuario `{rut_login, clave}` → RUT, división, razón social, `ve_dnp` |
+| POST | `/v1/previred/deudas` | Previred, módulo Deudas: `deudas`, `pagos` (de deudas/regularizaciones) y `dnpa` (declaradas y no pagadas) → RUT, razón social, n.º empleados |
+| POST | `/v1/previred/remuneraciones` | `{periodo, empresas?}` → por empleador, en UN ingreso: `periodo_vigente`, `por_pagar` (nóminas del período vigente con total) y `pagadas` de `periodo` (nómina → planillas: tipo, institución, folio, total pagado), `total_pagado`; `error` por empresa sin cortar las demás |
+| POST | `/v1/previred/planillas/pdf` | `{empresa, division?, periodo, folios?}` → PDF oficial de las planillas pagadas del período (comprobantes de pago), unidas en un archivo; `X-Planillas`. 404 `previred_sin_planillas` / `previred_sin_empresa` |
 
 Cuerpo: `{rut_login, clave, rut?, periodo}` (giros y perfil sin `periodo`). La sesión del SII la
 administra `services/sii/gestor.py` (ver "Operación").
@@ -270,3 +274,27 @@ obtieneFuncionarioAsignado(String TOKEN-cookie, Integer id, Integer rut), getObs
 TgiDeclarTo sin toString: se lee por posición (c4 creada, c5 término, c6 inicio ejercicio, c7 presentación, c9 id, c12 rut,
 c19 estado) y se valida. Estado → mensaje (`MENSAJES`, tabla de la app) → etapa (`ETAPAS`). Sin término de giro → null.
 Escritura (guardarEnviarTramite, finalizarTramite, insertarDeclaracionTgi, insertTgiEvento, anularAlerta…) PROHIBIDA.
+
+## Previred (`services/previred/`, 11-dic-2026)
+
+Sin API oficial: HTTP puro, explorado con `lab/explorar_previred*.py` (clave del usuario en el keyring de Windows
+`provea_previred`, solo para explorar; en producción la clave vive en la bóveda del portal, credencial del estudio
+`previred`). **Solo lectura**: nunca `prgmaletinpagoatrasado` (arma pago), `prgactualizadatospagador` (modifica),
+`prgenviocorreoverificacion` (envía correo), eliminar/liberar empresa (las pruebas fallan si se piden).
+- Login: GET `/wPortal/login/login.jsp` (`token` oculto) → POST `/wPortal/CtrlFce` `reqName=prgloginvalidaexpiracion`,
+  `web_rut`/`web_dv`/`web_rut2`/`web_password`, destino `prgroles`. Éxito = página con `web_id_context`. Sin captcha.
+- Módulos (roles_new.js): `prglogoff` al portal + `prglogin` con `web_id_context` a `/wEmpresas/CtrlFce`
+  (`web_rol=TE`, destino `prgloginempresas`) o `/wDeudas/CtrlFce` (destino `prglistadopagadores`). Una sesión = un
+  módulo; al terminar, `prglogoff` al módulo. Sin caché entre llamadas (pantalla «actual» por sesión).
+- Navegación = POST a CtrlFce con `reqName` y TODOS los `<input>` de la página (armaParam usa el id). Empresa:
+  `prgseleccionmodalidad` (+`web_rut_pagador`, `web_cod_division`) → `prglistadonominasremuneraciones` (nóminas por
+  pagar del período vigente `web_periodo`) → volver con `prglistadoempresas`.
+- **Trampa planillas pagadas**: `prgconsultaplanillaspagadas` → `prgnominaspagadasperiodorem` (`periodo_busqueda`)
+  devuelve la lista VACÍA si no van los campos del menú lateral, que la página carga por AJAX desde
+  `/wEmpresas/include/barra_menu_empresa.jsp` (`web_funcionalidad=REMUNERACIONES`, `web_opcion_item`…).
+- PDF: POST `/wEmpresas/CtrlPdf?pdf_redireccionar=si&pdf_tipoPdf=PLANILLA_NORMAL&pdf_folio=<cifrado>&pdf_pdfValido=1&pdf_modo=0`
+  (+`pdf_conGravamenes=1`) y luego GET `/wEmpresas/CtrlPdf` = el PDF («Comprobante de pago de cotizaciones»).
+- Deudas: GET JSON `/wDeudas/rest/Deudas/ListadoEmpresas/{verDeudas,verPagos,verDNPA}/`.
+- Freno propio (misma `tb_login_fallido`, rut con prefijo `previred:`): rechazada/bloqueada 24 h, incierta 50 min,
+  2 fallos/h pausan, 4 logins/min. Previred respondió normal desde el VPS (página de login).
+- Validado 11-dic con datos reales: Ricopán oct-2026 pagado 610.016 = cobro Previred del portal; nov por pagar 729.006.
