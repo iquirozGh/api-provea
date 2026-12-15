@@ -123,14 +123,18 @@ def _entrar(s: SesionPrevired, listado: str, rut: str, division: str) -> str:
     raise PreviredSesionPerdida(f"Previred no abrió las nóminas de la empresa {rut} (devolvió otra página).")
 
 
-def _pagadas(s: SesionPrevired, periodo: str, rut: str) -> tuple[dict, list[dict]]:
-    """Desde la pantalla de nóminas: abre «Planillas pagadas», trae los campos del menú lateral (sin ellos Previred
-    devuelve la lista de nóminas vacía) y busca cada nómina pagada del período."""
+def _abrir_pagadas(s: SesionPrevired, periodo: str, rut: str) -> dict:
+    """Desde la pantalla de nóminas: abre «Planillas pagadas» y trae los campos del menú lateral (sin ellos Previred
+    devuelve la lista de nóminas vacía). Devuelve la base para las búsquedas por período."""
     vigente = leer_periodo_vigente(s.pagina) or periodo
     pp = s.paso("prgconsultaplanillaspagadas", periodo_busqueda=vigente, web_tipo_institucion="")
     if not _en_empresa(pp, rut):
         raise PreviredSesionPerdida(f"Previred no abrió las planillas pagadas de la empresa {rut} (devolvió otra página).")
-    base = campos(pp) | campos(s.fragmento(BARRA, campos(pp)))
+    return campos(pp) | campos(s.fragmento(BARRA, campos(pp)))
+
+
+def _nominas_pagadas(s: SesionPrevired, base: dict, periodo: str) -> list[dict]:
+    """Cada nómina pagada del período con sus planillas (búsquedas AJAX sobre la pantalla ya abierta)."""
     nominas = []
     for id_nomina, nombre in leer_opciones(s.ajax("prgnominaspagadasperiodorem", base, periodo_busqueda=periodo)):
         r = s.ajax("prgconsultaplanillaspagadas", base, web_primera_vez="true", web_mes=periodo[4:], web_year=periodo[:4],
@@ -139,7 +143,12 @@ def _pagadas(s: SesionPrevired, periodo: str, rut: str) -> tuple[dict, list[dict
         planillas = leer_planillas(r)
         nominas.append({"id": id_nomina, "nombre": nombre, "planillas": planillas, "_base": campos(r),
                         "total": sum(p["total"] or 0 for p in planillas)})
-    return base, nominas
+    return nominas
+
+
+def _pagadas(s: SesionPrevired, periodo: str, rut: str) -> tuple[dict, list[dict]]:
+    base = _abrir_pagadas(s, periodo, rut)
+    return base, _nominas_pagadas(s, base, periodo)
 
 
 def _sin_internos(nominas: list[dict]) -> list[dict]:
@@ -187,6 +196,44 @@ def remuneraciones(s: SesionPrevired, periodo: str, ruts: list[str] | None = Non
         except Exception:  # noqa: BLE001  (sin listado no se puede seguir: se entrega lo leído)
             break
     return {"periodo": periodo, "empresas": salida, "reingresos": reingresos}
+
+
+def historial(s: SesionPrevired, rut: str, periodos: list[str]) -> dict:
+    """UNA empresa, varios períodos en un solo ingreso (diagnóstico): nóminas por pagar del período vigente y, por cada
+    período pedido, lo pagado por institución. Si la sesión se traba se reingresa y se sigue desde el período en que iba.
+    Solo devuelve la empresa pedida (aunque el usuario de Previred tenga otras)."""
+    cuerpo = separar_rut(rut)[0]
+    e = next((x for x in leer_empresas(s.pagina) if x["rut"].split("-")[0] == cuerpo), None)
+    if not e:
+        raise PreviredSinEmpresa("La empresa no está entre los empleadores de este usuario de Previred.")
+    fila = dict(e)
+    meses, pendientes, reingresos = [], sorted(set(periodos), reverse=True), 0
+    listado = s.pagina
+    while True:
+        try:
+            listado = _entrar(s, listado, cuerpo, e["division"])
+            if "periodo_vigente" not in fila:
+                fila["periodo_vigente"] = leer_periodo_vigente(s.pagina)
+                fila["por_pagar"] = leer_nominas_actuales(s.pagina)
+            base = _abrir_pagadas(s, pendientes[0] if pendientes else fila["periodo_vigente"] or "", cuerpo)
+            while pendientes:
+                nominas = _sin_internos(_nominas_pagadas(s, base, pendientes[0]))
+                planillas = [p for n in nominas for p in n["planillas"]]
+                meses.append({"periodo": pendientes[0], "total_pagado": sum(p["total"] or 0 for p in planillas),
+                              "nominas": len(nominas), "planillas": planillas})
+                pendientes.pop(0)
+            break
+        except PreviredSesionPerdida as exc:
+            if reingresos >= REINGRESOS:
+                fila["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+                break
+            reingresos += 1
+            s.reabrir()
+            listado = s.pagina
+    fila["meses"] = sorted(meses, key=lambda m: m["periodo"])
+    fila["sin_leer"] = sorted(pendientes)
+    fila["reingresos"] = reingresos
+    return fila
 
 
 def planillas_pdf(s: SesionPrevired, rut: str, division: str, periodo: str, folios: list[str] | None = None) -> tuple[bytes, list[dict]]:

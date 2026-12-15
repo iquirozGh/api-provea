@@ -207,3 +207,34 @@ def test_login_sin_sesion_es_incierto(cliente, token, monkeypatch):
     sesion.reiniciar()
     r = cliente.post("/v1/previred/empresas", headers={"Authorization": f"Bearer {token}"}, json=_cuerpo())
     assert r.status_code == 502 and r.json()["error"] == "previred_login_incierto"
+
+
+def test_historial_una_empresa_varios_meses_un_ingreso(cliente, token, previred):
+    r = cliente.post("/v1/previred/historial", headers={"Authorization": f"Bearer {token}"},
+                     json=_cuerpo(empresa="76.222.333-3", periodos=["202609", "202610", "202611"]))
+    assert r.status_code == 200, r.text
+    h = r.json()
+    assert h["rut"] == "76222333-3" and h["periodo_vigente"] == "202611" and h["por_pagar"][0]["total"] == 20084
+    assert [(m["periodo"], m["total_pagado"]) for m in h["meses"]] == [("202609", 0), ("202610", 13626), ("202611", 0)]
+    assert h["sin_leer"] == [] and "error" not in h
+    assert h["deudas"]["dnpa"][0]["rut"] == "76222333-3" and h["deudas"]["deudas"] == []
+    assert sum(1 for p in previred.pedidos if p[1] == "prgloginvalidaexpiracion") == 2           # empresas + deudas
+    assert sum(1 for p in previred.pedidos if p[1] == "prgseleccionmodalidad") == 1               # abre la empresa una vez
+
+
+def test_historial_no_entrega_otras_empresas(cliente, token, previred):
+    r = cliente.post("/v1/previred/historial", headers={"Authorization": f"Bearer {token}"},
+                     json=_cuerpo(empresa="11.111.111-1", periodos=["202610"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["deudas"]["dnpa"] == []                                     # la DNPA es de la otra empresa
+    r = cliente.post("/v1/previred/historial", headers={"Authorization": f"Bearer {token}"},
+                     json=_cuerpo(empresa="12.345.678-5", periodos=["202610"], con_deudas=False))
+    assert r.status_code == 404 and r.json()["error"] == "previred_sin_empresa"
+
+
+def test_historial_sesion_trabada_sigue_donde_iba(cliente, token, previred):
+    previred.trabar.add("76222333")
+    r = cliente.post("/v1/previred/historial", headers={"Authorization": f"Bearer {token}"},
+                     json=_cuerpo(empresa="76.222.333-3", periodos=["202610", "202611"], con_deudas=False))
+    assert r.status_code == 200, r.text
+    assert r.json()["reingresos"] == 1 and [m["periodo"] for m in r.json()["meses"]] == ["202610", "202611"]
