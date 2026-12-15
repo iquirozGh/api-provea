@@ -35,6 +35,15 @@ RESULTADO = """<input type="hidden" id="web_id_nomina" value="777"/><table>
 <tr class="b"><td></td><td colspan="2"><label>Habitat</label></td><td><label>2002202611002</label></td><td>$ 10.490</td>
 <td><img id="planilla_individual#2002202611002#1#CIF2=#Habitat"/></td></tr>
 <tr><td><label><strong>Subtotal AFP</strong></label></td><td><strong>$ 10.490</strong></td></tr></table>"""
+DNPA = """<p>Informaci&oacute;n actualizada al: <strong>10/12/2026</strong></p><table>
+<tr class="encabezado"><td>RUT</td><td>NOMBRE</td><td>Instituci&oacute;n</td><td>Per&iacute;odo</td></tr>
+<tr id="tr_dnpa#1" class="b"><td id="col_a#1"><input type="checkbox" value="1"/></td><td id="col_b#1">22.222.222-2</td>
+<td id="col_c#1">JUAN PEREZ SOTO</td><td id="col_d#1">Modelo</td><td id="col_e#1">Ago 2026</td><td id="col_f#1"><a>Ver Detalle</a></td></tr>
+<tr><td colspan="6"><div>Conceptos adeudados para JUAN PEREZ SOTO</div></td></tr>
+<tr id="tr_dnpa#2" class="b"><td id="col_a#2"></td><td id="col_b#2">33.333.333-3</td><td id="col_c#2">ANA ROJAS</td>
+<td id="col_d#2">Modelo</td><td id="col_e#2">Ago 2026</td><td id="col_f#2"></td></tr>
+<tr id="tr_dnpa#3" class="b"><td id="col_a#3"></td><td id="col_b#3">22.222.222-2</td><td id="col_c#3">JUAN PEREZ SOTO</td>
+<td id="col_d#3">FONASA</td><td id="col_e#3">Jul 2026</td><td id="col_f#3"></td></tr></table>"""
 PROHIBIDOS = {"prgmaletinpagoatrasado", "prgactualizadatospagador", "prgenviocorreoverificacion", "prgliberaempresa",
               "prgmodificacionempresa", "prgseleccionafoliobancodnp", "prgcheckfoliosbancocont"}
 
@@ -70,6 +79,10 @@ class Previred:
                 return httpx.Response(200, text=self.roles if datos.get("web_password") == self.clave_ok else
                                       LOGIN + "<div class='error'>RUT o clave incorrecta</div>")
             return httpx.Response(200, text="ok")
+        if req.url.path.endswith("/seleccionEmpresa/"):
+            return httpx.Response(200, json={"programa": "prgrmpdnpa", "opcionMenu": "x"})
+        if req.url.path == "/wDeudas/CtrlFce" and prg == "prgrmpdnpa":
+            return httpx.Response(200, text=DNPA)
         if req.url.path.startswith("/wDeudas/rest/"):
             pag = [{"rutPagador": 76222333, "dvPagador": "3", "codDivision": "00", "razonSocial": "FERRETERIA", "numeroEmpleados": 3}]
             return httpx.Response(200, json={"resultado": "OK", "pagadores": pag if "verDNPA" in req.url.path else []})
@@ -238,3 +251,14 @@ def test_historial_sesion_trabada_sigue_donde_iba(cliente, token, previred):
                      json=_cuerpo(empresa="76.222.333-3", periodos=["202610", "202611"], con_deudas=False))
     assert r.status_code == 200, r.text
     assert r.json()["reingresos"] == 1 and [m["periodo"] for m in r.json()["meses"]] == ["202610", "202611"]
+
+
+def test_dnpa_agregada_sin_nombres(cliente, token, previred):
+    d = consultas.leer_dnpa(DNPA)
+    assert d == {"trabajadores": 2, "actualizado": "10/12/2026", "detalle": [
+        {"institucion": "FONASA", "periodo": "202607", "trabajadores": 1}, {"institucion": "Modelo", "periodo": "202608", "trabajadores": 2}]}
+    r = cliente.post("/v1/previred/historial", headers={"Authorization": f"Bearer {token}"},
+                     json=_cuerpo(empresa="76.222.333-3", periodos=["202610"]))
+    assert r.status_code == 200, r.text
+    assert r.json()["dnpa_detalle"]["trabajadores"] == 2
+    assert "PEREZ" not in r.text and "22.222.222" not in r.text                 # nunca datos de trabajadores

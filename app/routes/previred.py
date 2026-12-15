@@ -83,7 +83,8 @@ def remuneraciones(p: PedidoRemuneraciones):
 @router.post("/historial")
 def historial(p: PedidoHistorial):
     """Diagnóstico de UNA empresa: nóminas por pagar del período vigente y lo pagado en cada período pedido (hasta 36,
-    en un solo ingreso) + (con_deudas) si aparece con deudas, pagos de deudas o DNPA. Nunca entrega otras empresas
+    en un solo ingreso) + (con_deudas) si aparece con deudas, pagos de deudas o DNPA; con DNPA, `dnpa_detalle`
+    agregado (trabajadores por institución y período, sin nombres ni montos: Previred no los informa). Nunca entrega otras empresas
     del usuario de Previred. 404 previred_sin_empresa si el usuario no maneja esa empresa."""
     with _sesion(p, "empresas") as s:
         salida = consultas.historial(s, p.empresa, p.periodos)
@@ -92,7 +93,12 @@ def historial(p: PedidoHistorial):
         try:
             with _sesion(p, "deudas") as s:
                 d = consultas.deudas(s)
-            salida["deudas"] = {k: [x for x in v if x["rut"].split("-")[0] == cuerpo] for k, v in d.items()}
+                salida["deudas"] = {k: [x for x in v if x["rut"].split("-")[0] == cuerpo] for k, v in d.items()}
+                if salida["deudas"]["dnpa"]:
+                    try:
+                        salida["dnpa_detalle"] = consultas.dnpa_detalle(s, p.empresa, salida["deudas"]["dnpa"][0].get("division"))
+                    except Exception as exc:  # noqa: BLE001  (sin el detalle, la marca DNPA igual queda)
+                        salida["dnpa_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         except Exception as exc:  # noqa: BLE001  (lo pagado ya se leyó: el módulo Deudas queda como aviso)
             salida["deudas_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     return salida

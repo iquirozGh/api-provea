@@ -97,6 +97,43 @@ def deudas(s: SesionPrevired) -> dict:
     return salida
 
 
+_MES_CORTO = {"ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6, "jul": 7, "ago": 8, "sep": 9, "oct": 10, "nov": 11, "dic": 12}
+
+
+def leer_dnpa(pagina: str) -> dict:
+    """Pantalla «Regularizar Mora Presunta y/o DNPA» (módulo Deudas) AGREGADA: trabajadores distintos y, por institución y
+    período, cuántos. Nunca devuelve nombres ni RUT de trabajadores (Previred no informa montos: los calcula cada
+    institución)."""
+    filas, ruts = {}, set()
+    for m in re.finditer(r'<tr id="tr_dnpa#(\d+)".*?</tr>', pagina, re.S):
+        celdas = {k: _limpio(v) for k, v in re.findall(r'<td id="col_([a-f])#\d+"[^>]*>(.*?)</td>', m.group(0), re.S)}
+        inst, per = celdas.get("d") or "", (celdas.get("e") or "").lower()
+        mm = re.match(r"([a-záéíóú]{3})\w*\s+(\d{4})", per)
+        periodo = f"{mm.group(2)}{_MES_CORTO.get(mm.group(1)[:3], 0):02d}" if mm else per
+        ruts.add(celdas.get("b"))
+        filas[(inst, periodo)] = filas.get((inst, periodo), 0) + 1
+    act = re.search(r"actualizada al:?\s*(?:</?\w+[^>]*>\s*)*(\d{2}/\d{2}/\d{4})", pagina)
+    return {"trabajadores": len(ruts - {None}), "actualizado": act.group(1) if act else None,
+            "detalle": [{"institucion": i, "periodo": p, "trabajadores": n} for (i, p), n in sorted(filas.items(), key=lambda x: (x[0][1], x[0][0]))]}
+
+
+def dnpa_detalle(s: SesionPrevired, rut: str, division: str | None) -> dict | None:
+    """Abre la DNPA de UNA empresa (botón «Ingresar» del listado DNPA del módulo Deudas) y la entrega agregada.
+    None si la empresa no está en el listado DNPA."""
+    cuerpo = separar_rut(rut)[0]
+    lista = s.get_json("/wDeudas/rest/Deudas/ListadoEmpresas/verDNPA/").get("pagadores") or []
+    listado = s.pagina
+    for i, p in enumerate(lista, 1):
+        if str(p.get("rutPagador")) != cuerpo:
+            continue
+        r = s.post_json("/wDeudas/rest/Deudas/ListadoEmpresas/seleccionEmpresa/",
+                        {"tipo": "dnpa", "idPagador": i, "rutPagador": cuerpo, "codDivision": p.get("codDivision") or division or "00"})
+        if (r or {}).get("programa") != "prgrmpdnpa":                   # solo la pantalla de consulta conocida
+            raise PreviredSesionPerdida(f"Previred no abrió la DNPA de la empresa {cuerpo} ({(r or {}).get('programa')!r}).")
+        return leer_dnpa(s.paso("prgrmpdnpa", listado))
+    return None
+
+
 REINGRESOS = 2                          # por recorrido (el freno permite 4 ingresos por minuto)
 ACTUALIZAR_DATOS = re.compile(r"Actualizaci(?:&oacute;|ó|o)n Datos de Empresa", re.I)
 
